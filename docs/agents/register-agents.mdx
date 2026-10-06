@@ -83,9 +83,10 @@ agents.register(name="calculator-agent", config=config, config_format=config["co
 Open **Agents**, select **Register Agent**, and choose one of:
 
 - **Register with code upload**: drop the folder that contains `agent.yaml`.
-- **Register from GitHub**: enter `github.com/owner/repo`, optionally with `@branch` and
-  `#sub/directory`. Studio reads the files from GitHub on demand. Select an access-token secret
-  for a private repository.
+- **Register from Git**: enter `github.com/owner/repo`, optionally with `@branch` and
+  `#sub/directory`, and select an access-token secret for a private repository. For another host,
+  enter an SSH remote such as `git@host:org/repo.git` and select an SSH private key secret. Studio
+  reads the files on demand.
 
 </Tab>
 

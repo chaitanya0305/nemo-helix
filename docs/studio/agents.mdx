@@ -34,23 +34,23 @@ Select **Register Agent** to open **Register an agent with NeMo Helix**. The dia
 | Tab | What it does |
 | --- | ------------ |
 | Register with code upload | Choose or drop a folder containing `agent.yaml`, or select **Choose files instead** to pick individual files, then enter a **Name**. |
-| Register from GitHub | Enter a **Repository** (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) and a **Name**. Select an **Access token secret** for a private repository. Studio reads the files from GitHub on demand rather than copying them. |
+| Register from Git | Enter a **Repository URL** and a **Name**. A GitHub repository (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) takes an **Access token secret** when it is private. An SSH remote (`git@host:org/repo.git` or `ssh://...`) takes an **SSH Private Key** secret; Studio shows the host's key fingerprint for you to trust and offers the directories that contain `agent.yaml`. Studio reads the files on demand rather than copying them. |
 | Register from traces | Select an unregistered agent that appears in ingested traces, identified by the `agent.name` attribute. The agent is registered without a configuration, so it needs one before you can deploy or chat with it. |
 | Coding agent prompt | Shows a prompt to give a coding agent so it can connect your agent to NeMo Helix. |
 
-You can also start from the workspace **Dashboard**: in the **Quickstart** section's **Connect an Agent** panel, **Upload an Agent** opens this dialog on the code-upload tab and **Import from GitHub** opens it on the **Register from GitHub** tab.
+You can also start from the workspace **Dashboard**: in the **Quickstart** section's **Connect an Agent** panel, **Upload an Agent** opens this dialog on the code-upload tab and **Import from Git** opens it on the **Register from Git** tab.
 
 ### Register from a private GitHub repository
 
 A private repository needs a GitHub personal access token stored as a secret. You can create the secret without leaving the dialog:
 
-1. On the **Register from GitHub** tab, open the **Access token secret** list and select **New Secret**.
+1. On the **Register from Git** tab, enter the GitHub repository, open the **Access token secret** list and select **New Secret**.
 2. In **Create Secret**, use **Create a token on GitHub** to create a fine-grained personal access token. Limit it to the repository you're registering and set **Contents** to **Read-only**; Studio doesn't need any other permission.
 3. Paste the token as the secret value and save. Studio suggests a secret name based on the repository and selects the new secret for you.
 
 If GitHub rejects the repository, Studio explains whether the repository doesn't exist or the selected token can't read it. For a private repository with no token selected, choose an access token secret and try again.
 
-On the upload and GitHub tabs, turn on **Deploy after creating** to deploy the agent as soon as it is registered. Select **Register** to register the agent.
+On the upload and Git tabs, turn on **Deploy after creating** to deploy the agent as soon as it is registered. Select **Register** to register the agent.
 
 ## Agent Details
 
