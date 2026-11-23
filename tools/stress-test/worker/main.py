@@ -116,17 +116,8 @@ def run(
 
 def publish_result(path: Path) -> None:
     from nemo_helix_plugin.client_provider import get_task_nemo_client
-    from nemo_helix_plugin.files.client import FilesClient
-    from nemo_helix_plugin.jobs.client import JobsClient
-    from nemo_helix_plugin.jobs.result_manager import result_manager_factory
+    from nemo_helix_plugin.tasks.dispatcher import build_ctx_from_env
 
     workspace = os.environ["NEMO_JOB_WORKSPACE"]
     client = get_task_nemo_client("jobs", workspace=workspace)
-    manager = result_manager_factory(
-        os.environ["NEMO_JOB_ID"],
-        attempt_id=os.environ["NEMO_JOB_ATTEMPT_ID"],
-        workspace=workspace,
-        files_client=FilesClient.from_client(client),
-        jobs_client=JobsClient.from_client(client),
-    )
-    manager.create_result("service-stress", path)
+    build_ctx_from_env(client).results.save("service-stress", path)

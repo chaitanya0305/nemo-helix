@@ -10,6 +10,7 @@ import pytest
 from config import PodSize, Step, Sweep
 from main import _finish, app, configure_logging
 from records import marker_path, write_json
+from rich.text import Text
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -26,8 +27,9 @@ def test_list_prints_sweeps_and_steps() -> None:
 def test_naked_run_prints_help() -> None:
     result = runner.invoke(app, ["run"])
     assert result.exit_code != 0
-    assert "Usage" in result.output
-    assert "--context" in result.output
+    help_text = Text.from_ansi(result.output).plain
+    assert "Usage" in help_text
+    assert "--context" in help_text
 
 
 def test_short_help_matches_long_help() -> None:
@@ -70,10 +72,11 @@ def test_debug_flag_controls_http_logging() -> None:
 
 def test_run_help_offers_debug() -> None:
     result = runner.invoke(app, ["run", "-h"])
-    assert "--debug" in result.output
-    assert "--image" in result.output
-    assert "--force" in result.output
-    assert "--workspaces" in result.output
+    help_text = Text.from_ansi(result.output).plain
+    assert "--debug" in help_text
+    assert "--image" in help_text
+    assert "--force" in help_text
+    assert "--workspaces" in help_text
 
 
 def test_run_rejects_an_empty_image() -> None:
