@@ -4,8 +4,8 @@
 name: Resolve bake cache branch
 description: >
   Chooses the registry cache branch for docker bake. Pull requests import the
-  base branch cache and never write one. Push, merge queue, and manual runs on
-  main or release/* write the cache for their branch.
+  base branch cache and never write one. Push, merge queue, manual, and
+  scheduled runs on main or release/* write the cache for their branch.
 
 inputs:
   base-ref:
@@ -48,7 +48,7 @@ runs:
           push|merge_group)
             cache_target_branch="$cache_branch"
             ;;
-          workflow_dispatch)
+          workflow_dispatch|schedule)
             case "$cache_branch" in
               main|release-*) cache_target_branch="$cache_branch" ;;
             esac
