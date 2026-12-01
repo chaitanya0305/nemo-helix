@@ -3,10 +3,10 @@
 
 """Give a built-in Harbor agent the skills its run names, at submission.
 
-A run names a skill as a registered Skill or as a FileSet folder given inline. ``resolve_harbor_agent_skills``
-reads each registered Skill for where its files live, checks every skill's FileSet, and copies the skills
-into one job-owned FileSet in the submission workspace, a folder per skill, so a later change to a Skill or
-a FileSet can't change a queued run.
+A run names each skill as a registered Skill. ``resolve_harbor_agent_skills`` reads each Skill for where its
+files live, checks every skill's FileSet, and copies the skills into one job-owned FileSet in the submission
+workspace, a folder per skill, so a later change to a Skill or to the files it points to can't change a
+queued run.
 Asked to, it only names the copy, and ``take_harbor_agent_skills_snapshot`` takes it once the submission's
 checks have passed, so a dry run copies nothing. The job stages the copy and hands the staged directory to
 Harbor, which copies each skill into every trial's container.
@@ -24,13 +24,7 @@ from filesets import AsyncFilesetFileSystem
 from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.filesets import FilesetRef, _download_fileset_ref
 from nemo_evals.jobs.agent_files_snapshot import discard_registered_agent_files, snapshot_fileset_name
-from nemo_evals.jobs.agent_spec import (
-    HarborAgentSkill,
-    HarborBuiltinAgentSource,
-    HarborFilesetSkill,
-    HarborRunnerTarget,
-    Target,
-)
+from nemo_evals.jobs.agent_spec import HarborBuiltinAgentSource, HarborRunnerTarget, HarborSkillRef, Target
 from nemo_evals.jobs.utils import require_platform_client
 from nemo_evals.source_authorization import SourceReadAuthorizer
 from nemo_helix_plugin.agents.client import AsyncAgentsClient
@@ -45,16 +39,14 @@ from nemo_helix_plugin.refs import parse_entity_ref
 SKILL_FILE_NAME = "SKILL.md"
 
 
-def skill_source(skill: HarborAgentSkill) -> FilesetSkillSource:
-    """Where ``skill``'s files live: a FileSet skill is its own source, a registered Skill's is read at submit."""
-    if isinstance(skill, HarborFilesetSkill):
-        return skill
+def skill_source(skill: HarborSkillRef) -> FilesetSkillSource:
+    """Where ``skill``'s files live, as its Skill said when the run was submitted."""
     if skill.source is None:
         raise ValueError(f"skill {skill.skill} has not been resolved to its source")
     return skill.source
 
 
-def require_skill_file(paths: Iterable[str], skill: HarborAgentSkill) -> None:
+def require_skill_file(paths: Iterable[str], skill: HarborSkillRef) -> None:
     """Check that the FileSet whose files are at ``paths`` holds ``skill``'s ``SKILL.md``.
 
     Harbor takes a folder as a skill when it holds a ``SKILL.md``; the copy gives it one folder per skill.
@@ -69,20 +61,18 @@ def require_skill_file(paths: Iterable[str], skill: HarborAgentSkill) -> None:
 
 
 async def _resolve_skill(
-    skill: HarborAgentSkill,
+    skill: HarborSkillRef,
     *,
     workspace: str,
     async_sdk: AsyncHelixClient | None,
     authorize: SourceReadAuthorizer | None,
-) -> HarborAgentSkill:
-    """Qualify ``skill`` with the submission workspace, and read a registered Skill for its source.
+) -> HarborSkillRef:
+    """Qualify ``skill`` with the submission workspace, and read its registered Skill for its source.
 
     Raises:
         ValueError: The registered Skill doesn't exist.
         PermissionError: The caller can't read the registered Skill.
     """
-    if isinstance(skill, HarborFilesetSkill):
-        return skill.in_workspace(workspace)
     ref = parse_entity_ref(skill.skill, workspace)
     qualified = f"{ref.workspace}/{ref.name}"
     if authorize is not None:
@@ -136,12 +126,12 @@ async def resolve_harbor_agent_skills(
 ) -> Target | None:
     """Fill a Harbor target whose built-in agent is given skills with the copy the run stages.
 
-    Each skill keeps its reference or its ``fileset``, workspace-qualified. A registered Skill also gets the
-    ``source`` it named at submit. Every skill gets the ``digest`` of its copied files, and the agent's
-    source gets the copy as ``files``. ``authorize``, when set, checks as the caller each read and what the
-    copy takes, before any of it. With ``snapshot_files`` off, the source names the copy without an ID or
-    digests, and nothing is written until :func:`take_harbor_agent_skills_snapshot` takes it. A target without
-    skills, or one already resolved, comes back as it is.
+    Each skill keeps its reference, workspace-qualified, and gets the ``source`` its Skill named at submit and
+    the ``digest`` of its copied files. The agent's source gets the copy as ``files``. ``authorize``, when set,
+    checks as the caller each read and what the copy takes, before any of it. With ``snapshot_files`` off, the
+    source names the copy without an ID or digests, and nothing is written until
+    :func:`take_harbor_agent_skills_snapshot` takes it. A target without skills, or one already resolved, comes
+    back as it is.
 
     Raises:
         ValueError: A registered Skill or a FileSet doesn't exist, or a FileSet doesn't hold its skill's
@@ -200,8 +190,8 @@ async def take_harbor_agent_skills_snapshot(
 
 
 async def _copy_skills(
-    files: AsyncFilesClient, skills: Sequence[HarborAgentSkill], *, workspace: str, snapshot: str
-) -> tuple[FilesetReceipt, list[HarborAgentSkill]]:
+    files: AsyncFilesClient, skills: Sequence[HarborSkillRef], *, workspace: str, snapshot: str
+) -> tuple[FilesetReceipt, list[HarborSkillRef]]:
     """Copy each skill into ``<skill name>/`` of a fresh job-owned FileSet, and return the skills with digests.
 
     A failure after the FileSet was created deletes it again, so a failed submission leaves no half-copied
@@ -214,7 +204,7 @@ async def _copy_skills(
         )
     ).data()
     receipt = FilesetReceipt(ref=f"{workspace}/{snapshot}", fileset_id=allocated.id)
-    copied: list[HarborAgentSkill] = []
+    copied: list[HarborSkillRef] = []
     try:
         with tempfile.TemporaryDirectory(prefix=".agent-skills-snapshot-") as directory:
             fs = AsyncFilesetFileSystem(client=files)

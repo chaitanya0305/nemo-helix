@@ -6196,15 +6196,13 @@ components:
             host. The agent must support MCP servers.'
         skills:
           items:
-            oneOf:
-            - $ref: '#/components/schemas/HarborSkillRef'
-            - $ref: '#/components/schemas/HarborFilesetSkill'
+            $ref: '#/components/schemas/HarborSkillRef'
           type: array
           title: Skills
-          description: 'Agent skills the agent gets in every trial of this run: each
-            a registered Skill, or a FileSet folder given inline. Their files are
-            copied at submit, so a later change to a Skill or a FileSet doesn''t change
-            the run. Skill names must be unique. The agent must support skills.'
+          description: Agent skills the agent gets in every trial of this run, each
+            a registered Skill. Their files are copied at submit, so a later change
+            to a Skill or to the files it points to doesn't change the run. Skill
+            names must be unique. The agent must support skills.
         files:
           allOf:
           - $ref: '#/components/schemas/FilesetRef'
@@ -6220,34 +6218,6 @@ components:
       - name
       title: HarborBuiltinAgentSource
       description: One of Harbor's built-in agents, selected by name.
-    HarborFilesetSkill:
-      properties:
-        fileset:
-          type: string
-          title: Fileset
-          description: The FileSet that holds the skill, as `workspace/name`, or `name`
-            in the workspace of whatever names this source.
-        path:
-          title: Path
-          description: The folder of the FileSet that holds the skill's `SKILL.md`.
-            Unset, the skill is the whole FileSet.
-          type: string
-        digest:
-          title: Digest
-          description: 'Set at submit, never by the submitter: SHA-256 of the skill''s
-            files as copied for the run.'
-          type: string
-      additionalProperties: false
-      type: object
-      required:
-      - fileset
-      title: HarborFilesetSkill
-      description: 'One agent skill a run gives a built-in Harbor agent, straight
-        from a FileSet folder.
-
-
-        The skill is named after its folder, or after its FileSet when it is the whole
-        FileSet.'
     HarborGatewayModel:
       properties:
         ref:
@@ -6492,8 +6462,14 @@ components:
       required:
       - skill
       title: HarborSkillRef
-      description: One agent skill a run gives a built-in Harbor agent, by the name
+      description: 'One agent skill a run gives a built-in Harbor agent, by the name
         of a registered Skill.
+
+
+        A run names Skills only. Where a skill''s files live is the Skill''s to say,
+        so a new kind of source
+
+        changes no run request.'
     HarborTaskDefinition:
       properties:
         kind:

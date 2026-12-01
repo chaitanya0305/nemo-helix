@@ -337,8 +337,8 @@ def test_a_built_in_agents_mcp_servers_and_skills_are_part_of_the_request_identi
         digest(),
         digest(mcp_servers=[{"name": "docs", "url": "https://mcp.example.com/sse"}]),
         digest(mcp_servers=[{"name": "docs", "url": "https://other.example.com/sse"}]),
-        digest(skills=[{"fileset": "default/review-skills"}]),
-        digest(skills=[{"fileset": "default/review-skills", "path": "review"}]),
+        digest(skills=[{"skill": "default/review"}]),
+        digest(skills=[{"skill": "default/review"}, {"skill": "default/triage"}]),
     }
     assert len(digests) == 5
 

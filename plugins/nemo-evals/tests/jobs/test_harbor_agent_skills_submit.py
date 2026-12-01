@@ -55,7 +55,11 @@ class _AgentsService(NemoServiceAdapter):
 
 @pytest.fixture
 def ctx(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ClientContext]:
-    """A platform with a `review-skills` FileSet and a registered `reviewer` Skill that points into it."""
+    """A platform with a `review-skills` FileSet and registered Skills that point into it.
+
+    `reviewer` and `triage` each name a folder that is a skill. `docs` names a folder with no `SKILL.md`, and
+    `dangling` names a FileSet that doesn't exist: creating a Skill doesn't check its source, submitting does.
+    """
     # A Harbor job runs as a host subprocess. Its staging step is compiled for `cpu/default`, which Jobs
     # runs as a subprocess too where that executor is configured, as it is here.
     monkeypatch.setattr(
@@ -76,12 +80,14 @@ def ctx(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ClientContext]:
         files.create_fileset(workspace="default", body=CreateFilesetRequest(name="review-skills"))
         for path, content in _SKILL_FILES.items():
             files.upload_file(workspace="default", name="review-skills", path=path, content=content)
-        AgentsClient.from_client(ctx.client).create_skill(
-            workspace="default",
-            body=CreateSkillRequest(
-                name="reviewer", source=FilesetSkillSource(fileset="review-skills", path="code-review")
-            ),
-        )
+        agents = AgentsClient.from_client(ctx.client)
+        for name, source in {
+            "reviewer": FilesetSkillSource(fileset="review-skills", path="code-review"),
+            "triage": FilesetSkillSource(fileset="review-skills", path="triage"),
+            "docs": FilesetSkillSource(fileset="review-skills", path="docs"),
+            "dangling": FilesetSkillSource(fileset="no-such-fileset"),
+        }.items():
+            agents.create_skill(workspace="default", body=CreateSkillRequest(name=name, source=source))
         yield ctx
 
 
@@ -112,18 +118,16 @@ def _paths(ctx: ClientContext, fileset: str) -> list[str]:
     return sorted(item.path.strip("/") for item in listing.data)
 
 
-def test_a_submitted_job_carries_a_copy_of_its_registered_and_inline_skills(ctx: ClientContext) -> None:
-    skills = [{"skill": "reviewer"}, {"fileset": "review-skills", "path": "triage"}]
-
-    response = ctx.test_client.post(_JOBS, json=_body(skills))
+def test_a_submitted_job_carries_a_copy_of_the_skills_it_names(ctx: ClientContext) -> None:
+    response = ctx.test_client.post(_JOBS, json=_body([{"skill": "reviewer"}, {"skill": "default/triage"}]))
 
     assert response.status_code < 300, response.text
     source = _source(ctx, response.json()["name"])
     reviewer, triage = (skill.model_dump(mode="json") for skill in source.skills)
-    # The registered Skill is recorded with where its files lived; the copy is named after the Skill.
+    # Each Skill is recorded with where its files lived; the copy is named after the Skill.
     assert reviewer["skill"] == "default/reviewer"
     assert reviewer["source"] == {"fileset": "default/review-skills", "path": "code-review"}
-    assert (triage["fileset"], triage["path"]) == ("default/review-skills", "triage")
+    assert triage["source"] == {"fileset": "default/review-skills", "path": "triage"}
     assert len(reviewer["digest"]) == 64 and len(triage["digest"]) == 64 and reviewer["digest"] != triage["digest"]
     assert source.files is not None and source.fileset_id is not None
     workspace, _, copy = source.files.root.partition("/")
@@ -138,15 +142,16 @@ def test_a_dry_run_checks_the_skills_and_copies_nothing(ctx: ClientContext) -> N
 
     passed = ctx.test_client.post(_JOBS, params={"dry_run": "true"}, json=_body([{"skill": "reviewer"}]))
     missing = ctx.test_client.post(_JOBS, params={"dry_run": "true"}, json=_body([{"skill": "absent"}]))
-    no_skill_file = ctx.test_client.post(
-        _JOBS, params={"dry_run": "true"}, json=_body([{"fileset": "review-skills", "path": "docs"}])
-    )
+    no_skill_file = ctx.test_client.post(_JOBS, params={"dry_run": "true"}, json=_body([{"skill": "docs"}]))
 
-    # The skills pass. A dry run's own profile check doesn't know Jobs runs the staging step's `cpu/default`
-    # as a subprocess here, so that is the one check it reports.
-    assert [check["name"] for check in passed.json()["detail"]["checks"] if not check["passed"]] == [
-        "execution profile"
-    ]
+    # The skills pass. On a machine without Docker the platform has no `cpu/default` executor, and a dry run's
+    # own profile check doesn't know Jobs runs the staging step as a subprocess here, so it may report that one.
+    failed = (
+        []
+        if passed.status_code < 300
+        else [check["name"] for check in passed.json()["detail"]["checks"] if not check["passed"]]
+    )
+    assert failed in ([], ["execution profile"])
     assert missing.status_code == 422 and "skill default/absent does not exist" in missing.text
     assert no_skill_file.status_code == 422 and "holds no `docs/SKILL.md`" in no_skill_file.text
     assert _fileset_names(ctx) == before
@@ -155,8 +160,8 @@ def test_a_dry_run_checks_the_skills_and_copies_nothing(ctx: ClientContext) -> N
 def test_a_refused_submission_leaves_no_copy_behind(ctx: ClientContext) -> None:
     before = _fileset_names(ctx)
 
-    # The first skill is fine; the second FileSet doesn't exist.
-    response = ctx.test_client.post(_JOBS, json=_body([{"skill": "reviewer"}, {"fileset": "no-such-fileset"}]))
+    # The first skill is fine; the second Skill's FileSet doesn't exist.
+    response = ctx.test_client.post(_JOBS, json=_body([{"skill": "reviewer"}, {"skill": "dangling"}]))
 
     assert response.status_code == 422, response.text
     assert "skills FileSet default/no-such-fileset does not exist" in response.text

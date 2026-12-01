@@ -274,25 +274,12 @@ HarborAgentModel: TypeAlias = Annotated[
 ]
 
 
-class HarborFilesetSkill(FilesetSkillSource):
-    """One agent skill a run gives a built-in Harbor agent, straight from a FileSet folder.
-
-    The skill is named after its folder, or after its FileSet when it is the whole FileSet.
-    """
-
-    digest: str | None = Field(
-        default=None,
-        description="Set at submit, never by the submitter: SHA-256 of the skill's files as copied for the run.",
-    )
-
-    @property
-    def name(self) -> str:
-        """The skill's name: the folder Harbor puts it in for the agent."""
-        return (self.path or self.fileset).rpartition("/")[2]
-
-
 class HarborSkillRef(BaseModel):
-    """One agent skill a run gives a built-in Harbor agent, by the name of a registered Skill."""
+    """One agent skill a run gives a built-in Harbor agent, by the name of a registered Skill.
+
+    A run names Skills only. Where a skill's files live is the Skill's to say, so a new kind of source
+    changes no run request.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -316,25 +303,6 @@ class HarborSkillRef(BaseModel):
         return self.skill.rpartition("/")[2]
 
 
-def _harbor_skill_kind(value: Any) -> str | None:
-    if isinstance(value, Mapping):
-        return "skill" if "skill" in value else "fileset" if "fileset" in value else None
-    return (
-        "skill" if isinstance(value, HarborSkillRef) else "fileset" if isinstance(value, HarborFilesetSkill) else None
-    )
-
-
-#: How a run names one skill: a registered `skill`, or a `fileset` folder given inline.
-HarborAgentSkill: TypeAlias = Annotated[
-    Annotated[HarborSkillRef, Tag("skill")] | Annotated[HarborFilesetSkill, Tag("fileset")],
-    Discriminator(
-        _harbor_skill_kind,
-        custom_error_type="harbor_agent_skill",
-        custom_error_message="a skill takes either `skill` or `fileset`",
-    ),
-]
-
-
 class HarborBuiltinAgentSource(BaseModel):
     """One of Harbor's built-in agents, selected by name."""
 
@@ -353,11 +321,11 @@ class HarborBuiltinAgentSource(BaseModel):
         "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
         "network access must itself allow a server's host. The agent must support MCP servers.",
     )
-    skills: list[HarborAgentSkill] = Field(
+    skills: list[HarborSkillRef] = Field(
         default_factory=list,
-        description="Agent skills the agent gets in every trial of this run: each a registered Skill, or a FileSet "
-        "folder given inline. Their files are copied at submit, so a later change to a Skill or a FileSet doesn't "
-        "change the run. Skill names must be unique. The agent must support skills.",
+        description="Agent skills the agent gets in every trial of this run, each a registered Skill. Their files "
+        "are copied at submit, so a later change to a Skill or to the files it points to doesn't change the run. "
+        "Skill names must be unique. The agent must support skills.",
     )
     files: FilesetRef | None = Field(
         default=None,
@@ -1243,7 +1211,7 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
             for skill in files_source.skills:
                 if skill.digest is not None:
                     raise ValueError("a skill's `digest` is set at submit, not by the submitter")
-                if isinstance(skill, HarborSkillRef) and skill.source is not None:
+                if skill.source is not None:
                     raise ValueError("a skill's `source` is set at submit, not by the submitter")
         source = registered_agent_source(target)
         if isinstance(target, HarborRunnerTarget) and source is not None and "fabric_config" in target.agent_kwargs:
