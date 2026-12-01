@@ -1064,7 +1064,7 @@ describe('NewAgentModal imported traces tab', () => {
     expect(screen.queryByRole('option', { name: 'research-agent' })).not.toBeInTheDocument();
   });
 
-  it('shows the import prompt when no unregistered agent is left to offer', async () => {
+  it('says there is nothing to register yet when no unregistered agent is left to offer', async () => {
     const user = userEvent.setup();
     mockHelix();
     mockTraces(['research-agent'], ['research-agent']);
@@ -1074,8 +1074,252 @@ describe('NewAgentModal imported traces tab', () => {
     await openTracesTab(dialog, user);
 
     expect(await within(dialog).findByTestId('no-traced-agents')).toHaveTextContent(
-      'intake trace import skill'
+      'No unregistered agents'
     );
+    expect(within(dialog).getByLabelText('Trace files')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Import files' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('offers the skill handoff as a secondary option behind the file import', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockTraces([]);
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openTracesTab(dialog, user);
+
+    const panel = within(within(dialog).getByRole('tabpanel'));
+    expect(panel.getByText('Coding agent prompt')).not.toBeVisible();
+    await user.click(panel.getByText('Use a skill to import traces instead'));
+
+    await waitFor(() => expect(panel.getByText('Coding agent prompt')).toBeVisible());
+  });
+
+  describe('after importing trace files', () => {
+    const INGEST_ATIF_URL = '*/apis/intake/v2/workspaces/:workspace/ingest/atif';
+    const INGEST_SPANS_URL = '*/apis/intake/v2/workspaces/:workspace/ingest/spans';
+    const INGEST_OTLP_URL = '*/apis/intake/v2/workspaces/:workspace/ingest/otlp/v1/traces';
+
+    const atifFile = (name: string, agent: string) =>
+      new File(
+        [JSON.stringify({ schema_version: 'ATIF-v1.5', agent: { name: agent }, steps: [] })],
+        name,
+        { type: 'application/json' }
+      );
+
+    const unnamedSpansFile = new File(
+      [JSON.stringify([{ span_id: 's1', trace_id: 't1', started_at: '2026-01-01T00:00:00Z' }])],
+      'spans.json',
+      { type: 'application/json' }
+    );
+
+    const importFiles = async (
+      dialog: HTMLElement,
+      user: ReturnType<typeof userEvent.setup>,
+      ...files: File[]
+    ) => {
+      fireEvent.change(within(dialog).getByTestId('dropzone'), { target: { files } });
+      const importButton = within(dialog).getByRole('button', { name: 'Import files' });
+      await waitFor(() => expect(importButton).toBeEnabled());
+      await user.click(importButton);
+    };
+
+    const ingestAccepts = () =>
+      server.use(
+        http.post(INGEST_ATIF_URL, () => HttpResponse.json({})),
+        http.post(INGEST_SPANS_URL, () => HttpResponse.json({}))
+      );
+
+    it('preselects the one new agent the import named and registers it', async () => {
+      const user = userEvent.setup();
+      const { created, deployments } = mockHelix();
+      mockTraces([]);
+      ingestAccepts();
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await importFiles(dialog, user, atifFile('trace.json', 'billing-agent'));
+
+      expect(await within(dialog).findByText(/1 trajectory imported/)).toBeInTheDocument();
+      const register = within(dialog).getByRole('button', { name: 'Register' });
+      await waitFor(() => expect(register).toBeEnabled());
+      expect(within(dialog).getByRole('combobox', { name: /imported traces/i })).toHaveTextContent(
+        'billing-agent'
+      );
+
+      await user.click(register);
+
+      expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
+      expect(created).toEqual([{ name: 'billing-agent', config: {} }]);
+      expect(deployments).toEqual([]);
+    });
+
+    it('asks which agent to register when the import named several', async () => {
+      const user = userEvent.setup();
+      const { created } = mockHelix();
+      mockTraces(['older-agent']);
+      ingestAccepts();
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await importFiles(
+        dialog,
+        user,
+        atifFile('a.json', 'billing-agent'),
+        atifFile('b.json', 'research-agent')
+      );
+
+      expect(await within(dialog).findByText('b.json')).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+      await user.click(within(dialog).getByRole('combobox', { name: /imported traces/i }));
+      expect(await screen.findByRole('option', { name: 'billing-agent' })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: 'older-agent' })).toBeInTheDocument();
+      await user.click(screen.getByRole('option', { name: 'research-agent' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }));
+
+      await waitFor(() => expect(created).toHaveLength(1));
+      expect(created[0]).toMatchObject({ name: 'research-agent', config: {} });
+    });
+
+    it('explains an import whose records name no agent', async () => {
+      const user = userEvent.setup();
+      mockHelix();
+      mockTraces([]);
+      ingestAccepts();
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await importFiles(dialog, user, unnamedSpansFile);
+
+      expect(await within(dialog).findByTestId('imported-without-agent')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('no-traced-agents')).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    });
+
+    it('says which imported agents are registered already instead of offering them', async () => {
+      const user = userEvent.setup();
+      mockHelix();
+      mockTraces([], ['billing-agent']);
+      ingestAccepts();
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await importFiles(dialog, user, atifFile('trace.json', 'billing-agent'));
+
+      expect(
+        await within(dialog).findByText(/Already registered, so not offered: billing-agent/)
+      ).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    });
+
+    it('keeps the files and offers nothing new when the import fails', async () => {
+      const user = userEvent.setup();
+      mockHelix();
+      mockTraces([]);
+      server.use(
+        http.post(INGEST_ATIF_URL, () =>
+          HttpResponse.json({ detail: 'Intake is down' }, { status: 500 })
+        )
+      );
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await importFiles(dialog, user, atifFile('trace.json', 'billing-agent'));
+
+      expect(await within(dialog).findByText(/Intake is down/)).toBeInTheDocument();
+      expect(within(dialog).getByText('trace.json · ATIF')).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Import files' })).toBeEnabled();
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+      expect(within(dialog).queryByTestId('imported-without-agent')).not.toBeInTheDocument();
+    });
+
+    it('does not register when Enter is pressed in the span source', async () => {
+      const user = userEvent.setup();
+      const { created } = mockHelix();
+      mockTraces(['older-agent']);
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+      await user.click(await screen.findByRole('option', { name: 'older-agent' }));
+      fireEvent.change(within(dialog).getByTestId('dropzone'), {
+        target: { files: [unnamedSpansFile] },
+      });
+
+      await user.type(await within(dialog).findByLabelText('Span source'), 'x{Enter}');
+
+      expect(within(dialog).getByLabelText('Span source')).toHaveValue('studio-uploadx');
+      expect(within(dialog).getByText('spans.json · Spans')).toBeInTheDocument();
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(created).toEqual([]);
+    });
+
+    it('does not claim an OTLP import named no agent, since its spans carry the name', async () => {
+      const user = userEvent.setup();
+      mockHelix();
+      mockTraces([]);
+      server.use(http.post(INGEST_OTLP_URL, () => HttpResponse.json({ errors: [] })));
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await importFiles(dialog, user, new File([new Uint8Array([1, 2, 3])], 'trace.pb'));
+
+      expect(await within(dialog).findByText(/OTLP protobuf imported/)).toBeInTheDocument();
+      expect(within(dialog).queryByTestId('imported-without-agent')).not.toBeInTheDocument();
+    });
+
+    it('holds the modal while the import is running', async () => {
+      const user = userEvent.setup();
+      mockHelix();
+      mockTraces(['older-agent']);
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      server.use(
+        http.post(INGEST_ATIF_URL, async () => {
+          await held;
+          return HttpResponse.json({});
+        })
+      );
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+      await user.click(await screen.findByRole('option', { name: 'older-agent' }));
+      await importFiles(dialog, user, atifFile('trace.json', 'billing-agent'));
+
+      expect(await within(dialog).findByRole('button', { name: /Importing/ })).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      const uploadTab = within(dialog).getByRole('tab', { name: 'Register with code upload' });
+      expect(uploadTab).toBeDisabled();
+      fireEvent.click(uploadTab);
+      expect(within(dialog).getByRole('tab', { name: 'Register from traces' })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      );
+
+      release();
+
+      await waitFor(() =>
+        expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+      );
+      expect(within(dialog).getByRole('combobox', { name: /imported traces/i })).toHaveTextContent(
+        'older-agent'
+      );
+    });
   });
 
   it('leaves out a name whose registration could not be checked', async () => {

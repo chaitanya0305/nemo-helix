@@ -11,9 +11,12 @@ import { useMemo } from 'react';
  *  page of traces; anything older than this many traces is not offered. */
 const TRACE_SCAN_PAGE_SIZE = 1000;
 
+const NO_NAMES: readonly string[] = [];
+
 export interface TraceAgentNames {
   /** Agent names seen on traces that have no agent entity yet, oldest naming preserved. */
   readonly names: readonly string[];
+  readonly registeredNames: readonly string[];
   readonly isLoading: boolean;
 }
 
@@ -23,7 +26,12 @@ export interface TraceAgentNames {
  * `summary` mode is the cheapest response that still carries `agent_name`: it omits payloads and
  * rollups, which this never reads.
  */
-export const useTraceAgentNames = (workspace: string, enabled: boolean): TraceAgentNames => {
+export const useTraceAgentNames = (
+  workspace: string,
+  enabled: boolean,
+  /** Names just imported; they may sort past the scanned page or not be listed by Intake yet. */
+  importedNames: readonly string[] = NO_NAMES
+): TraceAgentNames => {
   const { data: tracesResponse, isLoading: isTracesLoading } = useListTraces(
     workspace,
     { page_size: TRACE_SCAN_PAGE_SIZE, mode: 'summary', sort: '-started_at' },
@@ -31,13 +39,13 @@ export const useTraceAgentNames = (workspace: string, enabled: boolean): TraceAg
   );
 
   const tracedNames = useMemo(() => {
-    const seen = new Set<string>();
+    const seen = new Set<string>(importedNames.map((name) => name.trim()).filter(Boolean));
     for (const trace of tracesResponse?.data ?? []) {
       const name = trace.agent_name?.trim();
       if (name) seen.add(name);
     }
     return [...seen].sort((a, b) => a.localeCompare(b));
-  }, [tracesResponse]);
+  }, [tracesResponse, importedNames]);
 
   // One lookup per name rather than a list: agents paginate with no name filter, so a registered
   // agent past the first page would be offered as new. Here a 404 is the answer, not a failure,
@@ -56,6 +64,7 @@ export const useTraceAgentNames = (workspace: string, enabled: boolean): TraceAg
       // Only a confirmed 404 means unregistered; any other failure leaves the name out rather
       // than offering one whose create would collide.
       names: tracedNames.filter((_, index) => isNotFoundError(lookups[index]?.error)),
+      registeredNames: tracedNames.filter((_, index) => lookups[index]?.isSuccess),
       isLoading: isTracesLoading || lookups.some((lookup) => lookup.isLoading),
     }),
     [tracedNames, lookups, isTracesLoading]

@@ -7,7 +7,7 @@ import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockAnalysisConfig } from '@studio/mocks/handlers/insights';
 import { server } from '@studio/mocks/node';
 import { renderRoute, screen } from '@studio/tests/util/render';
-import { fireEvent, waitFor } from '@testing-library/react';
+import { waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
@@ -42,10 +42,8 @@ const spansFile = jsonFile('spans.json', [
   { span_id: 's1', trace_id: 't1', started_at: '2026-01-01T00:00:00Z' },
 ]);
 
-/** The picker input is hidden behind a button, so files are handed to it directly. */
 const choose = async (...files: File[]) => {
-  const input = await screen.findByTestId('trace-files-input');
-  fireEvent.change(input, { target: { files } });
+  await userEvent.setup().upload(await screen.findByTestId('dropzone'), files);
 };
 
 /** Takes the files tab, picks `files`, and turns the insights trigger off. */
@@ -67,7 +65,7 @@ describe('ImportTracesModal', () => {
 
     expect(await screen.findByText('Coding agent prompt')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Import$/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Upload files' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Trace files')).not.toBeInTheDocument();
   });
 
   it('switches to the file picker when files are chosen as the method', async () => {
@@ -76,7 +74,7 @@ describe('ImportTracesModal', () => {
 
     await user.click(await screen.findByRole('tab', { name: 'Select files' }));
 
-    expect(await screen.findByRole('button', { name: 'Upload files' })).toBeInTheDocument();
+    expect(await screen.findByLabelText('Trace files')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Import/ })).toBeDisabled();
     expect(screen.queryByText('Coding agent prompt')).not.toBeInTheDocument();
   });
@@ -100,7 +98,7 @@ describe('ImportTracesModal', () => {
 
     expect(await screen.findByText('trace.json · ATIF')).toBeInTheDocument();
     expect(screen.getByText('spans.json · Spans')).toBeInTheDocument();
-    expect(screen.queryByText('No files chosen')).not.toBeInTheDocument();
+    expect(screen.queryByText('Drop files or click to select files')).not.toBeInTheDocument();
   });
 
   it('removes a single file when its tag is clicked, leaving the rest', async () => {
@@ -248,7 +246,7 @@ describe('ImportTracesModal', () => {
 
       await user.click(await screen.findByRole('tab', { name: 'Select files' }));
 
-      expect(await screen.findByRole('button', { name: 'Upload files' })).toBeInTheDocument();
+      expect(await screen.findByLabelText('Trace files')).toBeInTheDocument();
       expect(screen.queryByText('Insights options')).not.toBeInTheDocument();
       expect(
         screen.queryByRole('checkbox', { name: /Run insights analysis/ })
