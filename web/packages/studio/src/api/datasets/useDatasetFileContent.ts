@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isBinaryExtension } from '@nemo/common/src/utils/binaryFile';
 import { toJsonl } from '@nemo/common/src/utils/download';
+import { FILE_PREVIEW_MAX_BYTES, parseContentLength } from '@nemo/common/src/utils/filePreview';
 import { logger } from '@nemo/common/src/utils/logger';
 import { readParquetObjects } from '@nemo/common/src/utils/parseRecords';
 import { customFetch } from '@nemo/sdk/generated/fetchers/platform';
@@ -12,29 +14,12 @@ import {
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
 import type { EntityIdentifier } from '@studio/api/common/types';
 import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
-import { isBinaryExtension } from '@studio/util/binaryFile';
 import {
   queryOptions,
   useQuery,
   type UseQueryOptions,
   useSuspenseQuery,
 } from '@tanstack/react-query';
-
-/**
- * Parse a Content-Length header into a byte count, accepting only a strict
- * non-negative integer. Returns null for missing, malformed (`123garbage`),
- * negative (`-1`), or otherwise non-numeric values so the fail-closed editor
- * cap treats an untrustworthy size as unknown rather than letting a partially
- * numeric value (which `parseInt` would happily coerce) slip through.
- */
-function parseContentLength(contentLength: unknown): number | null {
-  if (typeof contentLength !== 'string' || !/^\d+$/.test(contentLength)) {
-    return null;
-  }
-  const size = Number(contentLength);
-  return Number.isSafeInteger(size) ? size : null;
-}
-export const FILE_PREVIEW_MAX_BYTES = 512 * 1024;
 
 export const EDITOR_MAX_BYTES = 8 * 1024 * 1024;
 
