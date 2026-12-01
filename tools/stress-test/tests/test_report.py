@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from config import PodSize, Step, Sweep
-from records import write_json
+from records import marker_path, write_json
 from report import ReportError, write_report
 
 PODS = {
@@ -31,7 +31,7 @@ def test_partial_step_and_redaction(tmp_path: Path) -> None:
             "submit": "accepted",
             "status_history": ["completed"],
             "download_succeeded": False,
-            "platform_errors": ["secret-fake-access-key"],
+            "platform_errors": ["secret-fake-access-key", json.dumps({"password": 'synthetic"EXAMPLE_SUFFIX'})],
         },
     )
     (step_dir / "stress-files-01-1.jsonl").write_text(
@@ -48,11 +48,37 @@ def test_partial_step_and_redaction(tmp_path: Path) -> None:
     assert "Pod sizes" not in markdown
     assert "secret-fake-access-key" not in markdown
     assert "secret-fake-access-key" not in document
+    assert "EXAMPLE_SUFFIX" not in markdown
+    assert "EXAMPLE_SUFFIX" not in document
     assert "[redacted]" in markdown
     assert "status_history" not in markdown
     assert '"record"' not in markdown
     assert "retired" not in markdown
     assert "<script" not in document.lower()
+
+
+def test_report_uses_saved_workspace_count_and_includes_failed_job_in_window(tmp_path: Path) -> None:
+    step = Step("exit-01", "exit", 1, None, None, None)
+    sweep = Sweep("stress", 8, PODS, (step,))
+    run_dir = tmp_path / "runs"
+    write_json(marker_path(run_dir, step.id), {**step.measurement(), "workspaces": 2})
+    for index, status, start, end in [(1, "error", 0, 20), (2, "completed", 10, 12)]:
+        name = f"stress-exit-01-{index}"
+        write_json(
+            run_dir / "steps" / step.id / f"{name}.record.json",
+            {
+                "job_name": name,
+                "submit": "accepted",
+                "status_history": [status],
+                "submitted_at": start,
+                "terminal_seen_at": end,
+            },
+        )
+    output = tmp_path / "output"
+    write_report(sweep, run_dir, output)
+    markdown = (output / "report.md").read_text()
+    assert "| Workspaces | 2 |" in markdown
+    assert "| 0.050 jobs/s |" in markdown
 
 
 def test_report_records_backend_and_auth(tmp_path: Path) -> None:

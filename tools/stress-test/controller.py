@@ -8,15 +8,25 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Callable
+from uuid import UUID, uuid4
 
-from bundle import barrier_exit_path, barrier_ready_path, barrier_release_path, job_environment
+from bundle import WORKER_PATH, barrier_exit_path, barrier_ready_path, barrier_release_path, job_environment
 from cluster import Cluster, ClusterWriteError, JobView
 from config import Step, Sweep, _step_line
-from names import job_name, run_prefix, step_prefix, workspace_names
-from records import cohort_path, marker_matches, marker_path, read_json, record_path, step_dir, write_json
+from names import job_name, matches_step, run_prefix, step_prefix, workspace_names
+from records import (
+    cohort_path,
+    marker_matches,
+    marker_path,
+    measurement_matches,
+    read_json,
+    record_path,
+    step_dir,
+    write_json,
+)
 
 TERMINAL = frozenset({"completed", "error", "cancelled"})
 POLL_SECONDS = 2.0
@@ -47,6 +57,7 @@ def execute_steps(
     sleep: Callable[[float], None],
     poll_seconds: float = POLL_SECONDS,
     image: str | None = None,
+    worker_digest: str = "",
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
@@ -72,6 +83,7 @@ def execute_steps(
             sleep=sleep,
             poll_seconds=poll_seconds,
             image=image,
+            worker_digest=worker_digest,
             clusters=clusters,
             workspaces=workspaces,
             workspace_clusters=workspace_clusters,
@@ -123,6 +135,7 @@ def execute_step(
     sleep: Callable[[float], None],
     poll_seconds: float,
     image: str | None = None,
+    worker_digest: str = "",
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
@@ -130,40 +143,61 @@ def execute_step(
     """Finalize leftovers, submit the configured count once, then require an empty list."""
     owners = _owners(sweep, step, cluster, fileset, clusters, workspaces, workspace_clusters)
     spaces = list(owners)
-    group = list(owners.values())
     prefix = step_prefix(sweep.run_key, step.id)
-    existing = _live_all(group, prefix)
+    existing = _step_jobs(owners, prefix)
     budget = float(ttl_before + ttl_active)
     workspace_count = len(spaces)
+    directory = step_dir(run_dir, step.id)
+    measurement_file = directory / "measurement.json"
+    pending = directory / "pending-complete.json"
+    release_file = directory / "barrier-release.json"
+    stored = read_json(measurement_file) if measurement_file.is_file() else {}
+    attempt = stored.get("barrier_attempt")
+    barrier_scope = f"{step.id}/{UUID(attempt).hex}" if isinstance(attempt, str) else step.id
+    same_measurement = not stored or measurement_matches(stored, step, workspaces=workspace_count)
+    if (
+        not force
+        and not existing
+        and pending.is_file()
+        and measurement_matches(read_json(pending), step, workspaces=workspace_count)
+        and (step.kind != "barrier" or cohort_path(run_dir, step.id).is_file())
+    ):
+        return _commit_marker(run_dir, step, list(owners.values()), workspace_count)
     if existing:
         log.info("%s: finalizing %d job(s) left from an earlier run", step.id, len(existing))
         if not _finalize(
             run_dir,
             step,
-            cluster,
             prefix,
-            [job.name for job in existing],
+            list(existing),
             clock,
             sleep,
             poll_seconds,
             budget,
             owners=owners,
+            barrier_scope=barrier_scope,
         ):
             return False
-        if _live_all(group, prefix):
+        if _step_jobs(owners, prefix):
             return False
-        if (
-            _covers(run_dir, sweep, step, workspace_count)
-            and not force
-            and not _marker_differs(run_dir, step, workspace_count)
-        ):
-            return _commit_marker(run_dir, step, group, workspace_count)
-        _wipe_all(run_dir, step.id, group)
     elif not force and marker_matches(run_dir, step, workspaces=workspace_count):
         log.debug("%s: already complete; use --step %s to rerun", step.id, step.id)
         return True
-    else:
-        _wipe_all(run_dir, step.id, group)
+    if (
+        not force
+        and same_measurement
+        and not _marker_differs(run_dir, step, workspace_count)
+        and _all_finalized(run_dir, sweep, step, workspace_count)
+        and (step.kind != "barrier" or release_file.is_file() or cohort_path(run_dir, step.id).is_file())
+    ):
+        return _finish_step(run_dir, step, owners)
+    _wipe_all(run_dir, step.id, list(owners.values()))
+    measurement = {**step.measurement(), "workspaces": workspace_count}
+    if step.kind == "barrier":
+        attempt = uuid4().hex
+        barrier_scope = f"{step.id}/{attempt}"
+        measurement["barrier_attempt"] = attempt
+    write_json(measurement_file, measurement)
     submitted_at = clock()
     if not _submit(
         sweep,
@@ -178,42 +212,55 @@ def execute_step(
         ttl_before,
         ttl_active,
         image,
+        worker_digest,
+        barrier_scope,
     ):
         return False
     submit_seconds = clock() - submitted_at
-    release: dict[str, object] = {}
-    released_at: float | None = None
     if step.kind == "barrier":
-        release = _release_barrier(
-            step,
-            _assignments(sweep, step, spaces),
-            owners,
-            prefix=prefix,
-            started=submitted_at,
-            clock=clock,
-            sleep=sleep,
-            poll_seconds=poll_seconds,
-        )
+        try:
+            release = _release_barrier(
+                run_dir,
+                step,
+                barrier_scope,
+                _assignments(sweep, step, spaces),
+                owners,
+                prefix=prefix,
+                started=submitted_at,
+                clock=clock,
+                sleep=sleep,
+                poll_seconds=poll_seconds,
+            )
+        except ClusterWriteError:
+            write_json(directory / "barrier-release-failed.json", {"released": False})
+            for name, (workspace, job) in _step_jobs(owners, prefix).items():
+                if job.status not in TERMINAL:
+                    owners[workspace].cancel(name)
+            log.error(
+                "barrier %s: release did not reach every workspace; rerun to drain and replace the cohort", step.id
+            )
+            return False
+        release["submit_seconds"] = submit_seconds
         if release.get("released") is True:
-            released_at = clock()
+            release["released_at"] = clock()
             total_jobs = step.count * workspace_count
             log.info("waiting for %d job(s) to exit after the barrier in %s", total_jobs, step.id)
+        write_json(release_file, release)
     expected = _expected_names(sweep, step, workspace_count)
-    if not _finalize(run_dir, step, cluster, prefix, expected, clock, sleep, poll_seconds, budget, owners=owners):
+    if not _finalize(
+        run_dir, step, prefix, expected, clock, sleep, poll_seconds, budget, owners=owners, barrier_scope=barrier_scope
+    ):
         return False
-    if step.kind == "barrier":
-        _store_cohort(
-            run_dir,
-            step,
-            group,
-            spaces,
-            release,
-            submit_seconds=submit_seconds,
-            release_to_finalized_seconds=None if released_at is None else clock() - released_at,
-        )
-    if _live_all(group, prefix) or not _covers(run_dir, sweep, step, workspace_count):
+    if _step_jobs(owners, prefix) or not _all_finalized(run_dir, sweep, step, workspace_count):
         return False
-    return _commit_marker(run_dir, step, group, workspace_count)
+    return _finish_step(run_dir, step, owners)
+
+
+def _finish_step(run_dir: Path, step: Step, owners: dict[str, Cluster]) -> bool:
+    if step.kind == "barrier" and not cohort_path(run_dir, step.id).is_file():
+        release = read_json(step_dir(run_dir, step.id) / "barrier-release.json")
+        _store_cohort(run_dir, step, list(owners), release)
+    return _commit_marker(run_dir, step, list(owners.values()), len(owners))
 
 
 def clean_jobs(
@@ -244,11 +291,21 @@ def clean_jobs(
         sleep(poll_seconds)
 
 
-def clean_results(cluster: Cluster, run_dir: Path, output_dir: Path) -> None:
+def clean_results(clusters: Sequence[Cluster], run_dir: Path, output_dir: Path) -> None:
     """Delete this run's fileset objects, local bundle, and report directory."""
-    cluster.remove_prefix("")
-    shutil.rmtree(run_dir, ignore_errors=True)
-    shutil.rmtree(output_dir, ignore_errors=True)
+    for cluster in clusters:
+        for prefix in ("steps/", "barrier/", "reports/", WORKER_PATH):
+            cluster.remove_prefix(prefix)
+    for directory in (output_dir, run_dir):
+        _remove_directory(directory)
+
+
+def _remove_directory(directory: Path) -> None:
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        if directory.exists():
+            raise
 
 
 def run_job_prefix(run_key: str) -> str:
@@ -261,7 +318,7 @@ def _live(cluster: Cluster, prefix: str) -> list[JobView]:
 
 def _marker_differs(run_dir: Path, step: Step, workspaces: int) -> bool:
     path = marker_path(run_dir, step.id)
-    return path.is_file() and not marker_matches(run_dir, step, workspaces=workspaces)
+    return path.is_file() and not measurement_matches(read_json(path), step, workspaces=workspaces)
 
 
 def _expected_names(sweep: Sweep, step: Step, workspaces: int) -> list[str]:
@@ -277,31 +334,33 @@ def _assignments(sweep: Sweep, step: Step, spaces: list[str]) -> list[tuple[str,
     ]
 
 
-def _covers(run_dir: Path, sweep: Sweep, step: Step, workspaces: int) -> bool:
-    expected = set(_expected_names(sweep, step, workspaces))
-    accepted: set[str] = set()
-    directory = step_dir(run_dir, step.id)
-    if not directory.is_dir():
-        return False
-    for path in directory.glob("*.record.json"):
-        payload = read_json(path)
-        name = payload.get("job_name")
-        if payload.get("submit") == "accepted" and isinstance(name, str):
-            accepted.add(name)
-    return expected <= accepted
-
-
 def _wipe_all(run_dir: Path, step_id: str, clusters: list[Cluster]) -> None:
-    shutil.rmtree(step_dir(run_dir, step_id), ignore_errors=True)
     for cluster in clusters:
         cluster.remove_prefix(f"steps/{step_id}/")
+        cluster.remove_prefix(f"barrier/{step_id}/")
+    _remove_directory(step_dir(run_dir, step_id))
 
 
-def _live_all(clusters: list[Cluster], prefix: str) -> list[JobView]:
-    found: list[JobView] = []
-    for cluster in clusters:
-        found.extend(_live(cluster, prefix))
+def _step_jobs(owners: dict[str, Cluster], prefix: str) -> dict[str, tuple[str, JobView]]:
+    found: dict[str, tuple[str, JobView]] = {}
+    for workspace, cluster in owners.items():
+        for job in _live(cluster, prefix):
+            if matches_step(job.name, prefix):
+                if job.name in found:
+                    raise ClusterWriteError(f"job {job.name} appears in multiple workspaces")
+                found[job.name] = (workspace, job)
     return found
+
+
+def _all_finalized(run_dir: Path, sweep: Sweep, step: Step, workspaces: int) -> bool:
+    for name in _expected_names(sweep, step, workspaces):
+        path = record_path(run_dir, step.id, name)
+        if not path.is_file():
+            return False
+        record = read_json(path)
+        if record.get("job_name") != name or record.get("submit") != "accepted" or record.get("terminal") is not True:
+            return False
+    return True
 
 
 def _owners(
@@ -320,12 +379,6 @@ def _owners(
         names = workspace_names(sweep.run_key, step.workspaces)
         return {name: workspace_clusters[name] for name in names}
     return {fileset: cluster}
-
-
-def _owner(owners: dict[str, Cluster], workspace: object, fallback: Cluster) -> Cluster:
-    if isinstance(workspace, str) and workspace in owners:
-        return owners[workspace]
-    return fallback
 
 
 def _record(run_dir: Path, step_id: str, name: str, clock: Callable[[], float]) -> dict[str, object]:
@@ -384,25 +437,22 @@ def _history(payload: dict[str, object]) -> list[str]:
 def _wait(
     run_dir: Path,
     step: Step,
-    cluster: Cluster,
     prefix: str,
     names: list[str],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     poll_seconds: float,
     budget: float,
-    owners: dict[str, Cluster] | None = None,
+    owners: dict[str, Cluster],
 ) -> bool:
-    wanted = set(names)
-    group = list(owners.values()) if owners is not None else [cluster]
     while True:
-        live = {job.name: job for job in _live_all(group, prefix) if job.name in wanted}
+        live = _step_jobs(owners, prefix)
         pending = False
         now = clock()
         for name in names:
             payload = _record(run_dir, step.id, name, clock)
-            job = live.get(name)
-            if job is None:
+            listed = live.get(name)
+            if listed is None:
                 seen_terminal = any(status in TERMINAL for status in _history(payload))
                 if not seen_terminal:
                     pending = True
@@ -412,6 +462,8 @@ def _wait(
                         return False
                 _save(run_dir, step.id, name, payload)
                 continue
+            workspace, job = listed
+            payload["workspace"] = workspace
             _note(payload, job.status)
             if job.status in TERMINAL:
                 payload.setdefault("terminal_seen_at", now)
@@ -429,43 +481,49 @@ def _wait(
 def _finalize(
     run_dir: Path,
     step: Step,
-    cluster: Cluster,
     prefix: str,
     names: list[str],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     poll_seconds: float,
     budget: float,
-    owners: dict[str, Cluster] | None = None,
+    *,
+    owners: dict[str, Cluster],
+    barrier_scope: str,
 ) -> bool:
-    if not _wait(run_dir, step, cluster, prefix, names, clock, sleep, poll_seconds, budget, owners):
+    if not _wait(run_dir, step, prefix, names, clock, sleep, poll_seconds, budget, owners):
         return False
-    group = list(owners.values()) if owners is not None else [cluster]
-    live = {job.name: job for job in _live_all(group, prefix) if job.name in set(names)}
+    live = _step_jobs(owners, prefix)
     for name in names:
         payload = _record(run_dir, step.id, name, clock)
-        job = live.get(name)
-        owner = _owner(owners or {}, payload.get("workspace"), cluster)
+        listed = live.get(name)
+        if listed is None:
+            continue
+        workspace, job = listed
+        owner = owners[workspace]
+        payload["workspace"] = workspace
         shell = step.kind in {"exit", "idle"}
         if step.kind == "barrier":
-            _record_barrier_exit(payload, owner, step.id, name, job, clock)
+            _record_barrier_exit(payload, owner, barrier_scope, name, job, clock)
             _save(run_dir, step.id, name, payload)
-            if job is not None and job.status in TERMINAL:
+            if job.status in TERMINAL:
                 owner.delete(name)
+                payload["deleted_at"] = clock()
+                _save(run_dir, step.id, name, payload)
             continue
-        body = owner.read_result(name) if not shell and job is not None and job.status in TERMINAL else None
-        payload["terminal"] = job is not None and job.status in TERMINAL
+        body = owner.read_result(name) if not shell and job.status in TERMINAL else None
+        payload["terminal"] = job.status in TERMINAL
         payload["result_registered"] = body is not None
-        if shell and job is not None and job.status == "completed":
+        if shell and payload["terminal"]:
+            payload["finished_at"] = _terminal_seen_at(payload, clock())
+        if shell and job.status == "completed":
             payload["download_succeeded"] = False
             payload["fileset_copy_succeeded"] = False
-            payload["finished_at"] = _terminal_seen_at(payload, clock())
             log.info("stopped %s", name)
         elif body is None:
             payload["download_succeeded"] = False
             payload["fileset_copy_succeeded"] = False
-            if job is not None:
-                _explain(payload, owner.diagnose(name), job.status)
+            _explain(payload, owner.diagnose(name), job.status)
         else:
             history = step_dir(run_dir, step.id) / f"{name}.jsonl"
             history.parent.mkdir(parents=True, exist_ok=True)
@@ -482,7 +540,7 @@ def _finalize(
                 log.error("error %s: fileset copy failed", name)
             log.debug("%s: result saved", name)
         _save(run_dir, step.id, name, payload)
-        if job is not None and job.status in TERMINAL:
+        if job.status in TERMINAL:
             owner.delete(name)
     return True
 
@@ -513,6 +571,8 @@ def _submit(
     ttl_before: int,
     ttl_active: int,
     image: str | None,
+    worker_digest: str,
+    barrier_scope: str,
 ) -> bool:
     pod = sweep.pods[step.kind]
     prefix = step_prefix(sweep.run_key, step.id)
@@ -522,9 +582,10 @@ def _submit(
     target = f" on {provider}/{profile_name}"
     across = f" across {len(owners)} workspaces" if len(owners) > 1 else ""
     log.info("submitting %d job(s) for %s%s%s", len(assignments), step.id, target, across)
-    fallback = next(iter(owners.values()))
     for name, space in assignments:
-        environment = job_environment(sweep, step, space)
+        environment = job_environment(sweep, step, space, worker_digest)
+        if step.kind == "barrier":
+            environment["STRESS_BARRIER_SCOPE"] = barrier_scope
         owner = owners[space]
         ok = owner.create_job(name, environment, pod, profile_name, provider, image)
         payload: dict[str, object] = {
@@ -545,7 +606,18 @@ def _submit(
             log.info("started %s in %s", name, space)
         if not ok:
             if accepted:
-                _finalize(run_dir, step, fallback, prefix, accepted, clock, sleep, poll_seconds, budget, owners=owners)
+                _finalize(
+                    run_dir,
+                    step,
+                    prefix,
+                    accepted,
+                    clock,
+                    sleep,
+                    poll_seconds,
+                    budget,
+                    owners=owners,
+                    barrier_scope=barrier_scope,
+                )
             return False
         accepted.append(name)
     if step.kind == "barrier":
@@ -559,37 +631,44 @@ def _commit_marker(run_dir: Path, step: Step, clusters: list[Cluster], workspace
     body = dict(step.measurement())
     body["workspaces"] = workspaces
     encoded = json.dumps(body, indent=2, sort_keys=True).encode() + b"\n"
+    pending = step_dir(run_dir, step.id) / "pending-complete.json"
+    write_json(pending, body)
+    cohort = cohort_path(run_dir, step.id).read_bytes() if step.kind == "barrier" else None
     try:
         for cluster in clusters:
+            if cohort is not None:
+                cluster.write_file(f"steps/{step.id}/cohort.json", cohort)
             cluster.write_file(f"steps/{step.id}/complete.json", encoded)
     except ClusterWriteError:
         return False
     write_json(marker_path(run_dir, step.id), body)
+    pending.unlink(missing_ok=True)
     return True
 
 
 def _record_barrier_exit(
-    payload: dict[str, object], owner: Cluster, step_id: str, name: str, job: JobView | None, clock: Callable[[], float]
+    payload: dict[str, object], owner: Cluster, step_id: str, name: str, job: JobView, clock: Callable[[], float]
 ) -> None:
     raw = owner.read_file(barrier_exit_path(step_id, name))
     text = raw.decode().strip() if isinstance(raw, bytes) else ""
     reason = text if text in {"barrier", "timeout"} else "unknown"
     payload["exit_reason"] = reason
-    payload["terminal"] = job is not None and job.status in TERMINAL
-    if job is not None and job.status in TERMINAL:
+    payload["terminal"] = job.status in TERMINAL
+    if job.status in TERMINAL:
         payload["finished_at"] = _terminal_seen_at(payload, clock())
-    if reason == "barrier" and job is not None and job.status == "completed":
+    if reason == "barrier" and job.status == "completed":
         log.info("stopped %s: barrier", name)
         return
     if reason == "timeout":
         log.error("error %s: timed out waiting for the barrier", name)
         return
-    status = job.status if job is not None else "missing"
-    log.error("error %s: exit %s (%s)", name, reason, status)
+    log.error("error %s: exit %s (%s)", name, reason, job.status)
 
 
 def _release_barrier(
+    run_dir: Path,
     step: Step,
+    barrier_scope: str,
     assignments: list[tuple[str, str]],
     owners: dict[str, Cluster],
     *,
@@ -614,21 +693,32 @@ def _release_barrier(
         active_total = 0
         for space, names in names_by_space.items():
             owner = owners[space]
-            ready = sum(1 for name in names if owner.read_file(barrier_ready_path(step.id, name)) is not None)
+            ready = sum(1 for name in names if owner.read_file(barrier_ready_path(barrier_scope, name)) is not None)
             ready_by_space[space] = ready
             ready_total += ready
-            live = {job.name: job.status for job in _live(owner, prefix)}
+            assigned = set(names)
+            live = {job.name: job.status for job in _live(owner, prefix) if job.name in assigned}
+            observed_at = clock()
+            for name, status in live.items():
+                if status in TERMINAL:
+                    payload = _record(run_dir, step.id, name, clock)
+                    _note(payload, status)
+                    payload.setdefault("terminal_seen_at", observed_at)
+                    _save(run_dir, step.id, name, payload)
             active = sum(1 for name in names if live.get(name) == "active")
             peak_by_space[space] = max(peak_by_space[space], active)
             active_total += active
         peak = max(peak, active_total)
-        if ready_total == len(assignments):
+        now = clock()
+        if now < deadline and ready_total == len(assignments):
             for space in names_by_space:
-                owners[space].write_file(barrier_release_path(step.id), b"release\n")
+                if clock() >= deadline:
+                    raise ClusterWriteError(f"barrier {step.id}: deadline expired during release")
+                owners[space].write_file(barrier_release_path(barrier_scope), b"release\n")
             released = True
             log.info("barrier %s: %d/%d ready; releasing", step.id, ready_total, len(assignments))
             break
-        if clock() >= deadline:
+        if now >= deadline:
             log.error(
                 "barrier %s: %d/%d ready after %.0fs; not releasing",
                 step.id,
@@ -651,12 +741,8 @@ def _release_barrier(
 def _store_cohort(
     run_dir: Path,
     step: Step,
-    clusters: list[Cluster],
     spaces: list[str],
     release: dict[str, object],
-    *,
-    submit_seconds: float,
-    release_to_finalized_seconds: float | None,
 ) -> None:
     ready_by = release.get("ready_by_workspace")
     peak_by = release.get("peak_by_workspace")
@@ -675,6 +761,7 @@ def _store_cohort(
             "unknown": 0,
         }
     directory = step_dir(run_dir, step.id)
+    deleted_at: list[float] = []
     if directory.is_dir():
         for path in directory.glob("*.record.json"):
             payload = read_json(path)
@@ -683,6 +770,9 @@ def _store_cohort(
                 continue
             bucket = by_workspace[space]
             bucket["accepted"] += 1
+            deleted = payload.get("deleted_at")
+            if isinstance(deleted, (int, float)) and not isinstance(deleted, bool):
+                deleted_at.append(float(deleted))
             reason = payload.get("exit_reason")
             if reason == "barrier":
                 bucket["barrier"] += 1
@@ -693,25 +783,25 @@ def _store_cohort(
     barrier = sum(item["barrier"] for item in by_workspace.values())
     timeout = sum(item["timeout"] for item in by_workspace.values())
     unknown = sum(item["unknown"] for item in by_workspace.values())
+    released_at = release.get("released_at")
+    finalized_at = max(deleted_at) if len(deleted_at) == step.count * len(spaces) else None
     body: dict[str, object] = {
         "workspaces": spaces,
         "jobs_per_workspace": step.count,
-        "submit_seconds": submit_seconds,
+        "submit_seconds": release.get("submit_seconds"),
         "ready_count": release.get("ready_count", 0),
         "ready_seconds": release.get("ready_seconds", 0),
         "released": release.get("released") is True,
         "peak_active": release.get("peak_active", 0),
-        "release_to_finalized_seconds": release_to_finalized_seconds,
+        "release_to_finalized_seconds": (
+            finalized_at - released_at
+            if finalized_at is not None and isinstance(released_at, (int, float)) and released_at <= finalized_at
+            else None
+        ),
         "barrier": barrier,
         "timeout": timeout,
         "unknown": unknown,
         "by_workspace": by_workspace,
     }
     write_json(cohort_path(run_dir, step.id), body)
-    encoded = json.dumps(body, indent=2, sort_keys=True).encode() + b"\n"
-    for cluster in clusters:
-        try:
-            cluster.write_file(f"steps/{step.id}/cohort.json", encoded)
-        except ClusterWriteError:
-            log.error("error %s: cohort copy failed", step.id)
     log.info("barrier %s: barrier=%d timeout=%d unknown=%d", step.id, barrier, timeout, unknown)

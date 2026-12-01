@@ -34,7 +34,7 @@ def main() -> None:
         rate=rate,
         payload=payload,
         job=os.environ.get("NEMO_JOB_ID", ""),
-        step=os.environ.get("STRESS_STEP_ID", ""),
+        step=os.environ.get("STRESS_BARRIER_SCOPE") or os.environ.get("STRESS_STEP_ID", ""),
         fetch=float(os.environ.get("STRESS_CODE_FETCH_SECONDS", "0")),
         clock=time.monotonic,
         sleep=time.sleep,
@@ -66,6 +66,7 @@ def run(
 ) -> int:
     started = clock()
     achieved = 0.0
+    measurement_seconds: float | None = None
     reason = ""
     code = 0
     try:
@@ -84,7 +85,7 @@ def run(
             )
             code = 0 if reason == "barrier" else 1
         elif kind == "hammer":
-            achieved = run_hammer(
+            achieved, measurement_seconds = run_hammer(
                 service=service,
                 duration=duration,
                 rate=rate,
@@ -106,6 +107,7 @@ def run(
                 "ended_at": clock(),
                 "code_fetch_seconds": fetch,
                 "achieved_rate": achieved,
+                "measurement_seconds": measurement_seconds,
                 "exit_reason": reason,
             }
         )

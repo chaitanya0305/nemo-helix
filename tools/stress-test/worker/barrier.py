@@ -44,10 +44,12 @@ def wait_for_barrier(
     files.write(ready_path(step, job), b"ready\n")
     deadline = clock() + timeout
     while True:
-        if files.read(release_path(step)) is not None:
+        released = files.read(release_path(step)) is not None
+        now = clock()
+        if released and now < deadline:
             files.write(exit_path(step, job), b"barrier\n")
             return "barrier"
-        if clock() >= deadline:
+        if now >= deadline:
             files.write(exit_path(step, job), b"timeout\n")
             return "timeout"
         sleep(poll)

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -143,8 +144,13 @@ def _step(value: object, seen: set[str]) -> Step:
     if kind == "hammer":
         service = _service(raw.get("service"))
         rate_value = raw.get("rate_per_second")
-        if isinstance(rate_value, bool) or not isinstance(rate_value, (int, float)) or rate_value <= 0:
-            raise ConfigError(f"{step_id} rate_per_second must be a positive number")
+        if (
+            isinstance(rate_value, bool)
+            or not isinstance(rate_value, (int, float))
+            or rate_value <= 0
+            or not math.isfinite(rate_value)
+        ):
+            raise ConfigError(f"{step_id} rate_per_second must be a finite, positive number")
         rate = float(rate_value)
     return Step(
         id=step_id,
@@ -156,6 +162,10 @@ def _step(value: object, seen: set[str]) -> Step:
         timeout_seconds=timeout,
         workspaces=workspaces,
     )
+
+
+def restore_step(step_id: str, measurement: dict[str, object]) -> Step:
+    return _step({**measurement, "id": step_id}, set())
 
 
 def load_sweep(path: Path) -> Sweep:
@@ -176,7 +186,7 @@ def _load_sweep(path: Path) -> Sweep:
     image = _text(raw.get("image"), "image") if "image" in raw else None
     pods_raw = _mapping(raw.get("pods"), "pods")
     pods = {kind: _pod(pods_raw.get(kind), kind) for kind in _KINDS if kind in pods_raw}
-    if "barrier" not in pods:
+    if "barrier" not in pods and "idle" in pods:
         pods["barrier"] = pods["idle"]
     steps_raw = raw.get("steps")
     if not isinstance(steps_raw, list) or not steps_raw:
@@ -184,6 +194,8 @@ def _load_sweep(path: Path) -> Sweep:
     seen: set[str] = set()
     steps = tuple(_step(item, seen) for item in steps_raw)
     for step in steps:
+        if step.kind not in pods:
+            raise ConfigError(f"{step.id} requires pods.{step.kind}")
         _check_job_names(run_key, step)
     return Sweep(run_key=run_key, payload_bytes=payload_bytes, pods=pods, steps=steps, image=image)
 

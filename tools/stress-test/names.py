@@ -37,8 +37,13 @@ def job_name(run_key: str, step_id: str, index: int, count: int) -> str:
 
 
 def step_prefix(run_key: str, step_id: str) -> str:
-    """Prefix that matches only this step's job names."""
+    """Server-side filter for finding candidates for a step."""
     return f"{run_key}-{step_id}-"
+
+
+def matches_step(name: str, prefix: str) -> bool:
+    suffix = name.removeprefix(prefix)
+    return suffix != name and suffix.isascii() and suffix.isdecimal()
 
 
 def run_prefix(run_key: str) -> str:

@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 from cluster import ClusterWriteError, JobView
 from config import PodSize, Step, Sweep
-from controller import execute_steps, selected_steps
-from records import marker_path, read_json, record_path, write_json
+from controller import _release_barrier, clean_results, execute_steps, selected_steps
+from helix import ContextError
+from records import cohort_path, marker_path, read_json, record_path, write_json
 
 PODS = {
     "exit": PodSize("100m", "256Mi", "500m", "512Mi"),
@@ -64,7 +65,7 @@ class FakeCluster:
         self.jobs_state[name] = "pending" if self.complete_on_sleep else self.end_status
         if self.ready_on_create:
             self.jobs_state[name] = "active"
-            step_id = environment["STRESS_STEP_ID"]
+            step_id = environment["STRESS_BARRIER_SCOPE"]
             self.files[f"barrier/{step_id}/ready/{name}"] = b"ready\n"
         return True
 
@@ -92,9 +93,9 @@ class FakeCluster:
             raise ClusterWriteError(path)
         self.files[path] = data
         if self.exit_on_release and path.endswith("/release"):
-            step_id = path.split("/")[1]
+            signals = path.removesuffix("/release")
             for name, status in list(self.jobs_state.items()):
-                self.files[f"barrier/{step_id}/exit/{name}"] = b"barrier\n"
+                self.files[f"{signals}/exit/{name}"] = b"barrier\n"
                 if status == "active":
                     self.jobs_state[name] = "completed"
 
@@ -187,6 +188,117 @@ def test_missing_marker_runs_the_step(tmp_path: Path) -> None:
     assert _run(tmp_path, _sweep(step), cluster, None) == 0
     assert cluster.created == ["stress-exit-01-1"]
     assert marker_path(tmp_path, step.id).is_file()
+
+
+def _run_on_two(run_dir: Path, step: Step, first: FakeCluster, second: FakeCluster) -> int:
+    clock = Clock()
+    return execute_steps(
+        _sweep(step),
+        run_dir,
+        [(step, False)],
+        first,
+        profile_name="default",
+        provider="cpu",
+        fileset="stress-stress",
+        ttl_before=2,
+        ttl_active=2,
+        clock=clock,
+        sleep=clock.sleep,
+        poll_seconds=1,
+        clusters=[first, second],
+        workspaces=["stress-stress-1", "stress-stress-2"],
+    )
+
+
+def test_rerun_keeps_jobs_from_longer_step_id(tmp_path: Path) -> None:
+    cluster = FakeCluster()
+    cluster.jobs_state["stress-a-b-1"] = "completed"
+    assert _run(tmp_path, _sweep(_exit("a", 1), _exit("a-b", 1)), cluster, "a") == 0
+    assert cluster.jobs_state == {"stress-a-b-1": "completed"}
+    assert cluster.created == ["stress-a-1"]
+
+
+def test_resume_recovers_unrecorded_jobs_in_both_workspaces(tmp_path: Path) -> None:
+    step = _exit("resume", 1)
+    first, second = FakeCluster(), FakeCluster()
+    first.jobs_state["stress-resume-1"] = "completed"
+    second.jobs_state["stress-resume-2"] = "completed"
+    assert _run_on_two(tmp_path, step, first, second) == 0
+    assert not first.jobs_state and not second.jobs_state
+    assert not first.created and not second.created
+    record = read_json(record_path(tmp_path, step.id, "stress-resume-2"))
+    assert record["workspace"] == "stress-stress-2"
+
+
+def test_resume_retries_completion_marker_without_new_jobs(tmp_path: Path) -> None:
+    class RejectMarker(FakeCluster):
+        reject_marker = True
+
+        def write_file(self, path: str, data: bytes) -> None:
+            if self.reject_marker and path.endswith("/complete.json"):
+                raise ClusterWriteError(path)
+            super().write_file(path, data)
+
+    step = _exit("marker", 1)
+    first, second = FakeCluster(), RejectMarker()
+    assert _run_on_two(tmp_path, step, first, second) == 1
+    assert not marker_path(tmp_path, step.id).exists()
+    assert not first.jobs_state and not second.jobs_state
+    second.reject_marker = False
+    assert _run_on_two(tmp_path, step, first, second) == 0
+    assert marker_path(tmp_path, step.id).is_file()
+    assert "steps/marker/complete.json" in second.files
+    assert first.created == ["stress-marker-1"]
+    assert second.created == ["stress-marker-2"]
+
+
+def test_result_download_error_keeps_the_job_for_retry(tmp_path: Path) -> None:
+    class UnavailableResult(FakeCluster):
+        unavailable = True
+
+        def read_result(self, name: str) -> bytes | None:
+            if self.unavailable:
+                raise ContextError("HTTP 503")
+            return super().read_result(name)
+
+    step = Step("hammer", "hammer", 1, 2, "files", 1.0)
+    cluster = UnavailableResult()
+    with pytest.raises(ContextError, match="503"):
+        _run(tmp_path, _sweep(step), cluster, None)
+    assert cluster.jobs_state == {"stress-hammer-1": "completed"}
+    assert not marker_path(tmp_path, step.id).exists()
+    cluster.unavailable = False
+    assert _run(tmp_path, _sweep(step), cluster, None) == 0
+    assert len(cluster.created) == 1
+    assert read_json(record_path(tmp_path, step.id, "stress-hammer-1"))["download_succeeded"] is True
+
+
+def test_clean_results_keeps_foreign_files_and_surfaces_local_removal_errors(tmp_path: Path) -> None:
+    first, second = FakeCluster(), FakeCluster()
+    first.files["steps/exit/complete.json"] = b"done"
+    second.files["barrier/step/release"] = b"release"
+    second.files["unrelated.txt"] = b"keep"
+    run_dir = tmp_path / "run"
+    run_dir.write_text("blocking file")
+    with pytest.raises(NotADirectoryError):
+        clean_results([first, second], run_dir, tmp_path / "output")
+    assert not first.files
+    assert second.files == {"unrelated.txt": b"keep"}
+    assert run_dir.read_text() == "blocking file"
+
+
+def test_failed_record_replacement_preserves_previous_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "record.json"
+    write_json(path, {"state": "before"})
+
+    def deny_replace(_path: Path, _target: Path) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("records.replace", deny_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        write_json(path, {"state": "after"})
+    assert read_json(path) == {"state": "before"}
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_finalize_failure_does_not_submit_the_next_step(tmp_path: Path) -> None:
@@ -383,3 +495,54 @@ def test_barrier_splits_jobs_and_records_a_barrier_exit(tmp_path: Path) -> None:
     saved = read_json(record_path(tmp_path, step.id, "stress-barrier-10-1"))
     assert saved["exit_reason"] == "barrier"
     assert saved["workspace"] == "stress-stress-1"
+
+
+def test_partial_barrier_release_cancels_waiters_and_replaces_the_attempt(tmp_path: Path) -> None:
+    class RejectRelease(FakeCluster):
+        reject_release = True
+
+        def write_file(self, path: str, data: bytes) -> None:
+            if self.reject_release and path.endswith("/release"):
+                raise ClusterWriteError(path)
+            super().write_file(path, data)
+
+    step = Step("gate", "barrier", 1, None, None, None, timeout_seconds=10)
+    first, second = FakeCluster(), RejectRelease()
+    first.ready_on_create = second.ready_on_create = True
+    first.exit_on_release = second.exit_on_release = True
+    assert _run_on_two(tmp_path, step, first, second) == 1
+    old_release = next(path for path in first.files if path.endswith("/release"))
+    assert second.jobs_state == {"stress-gate-2": "cancelled"}
+    assert not marker_path(tmp_path, step.id).exists()
+    second.reject_release = False
+    assert _run_on_two(tmp_path, step, first, second) == 0
+    assert old_release not in first.files and old_release not in second.files
+    assert read_json(cohort_path(tmp_path, step.id))["barrier"] == 2
+
+
+def test_barrier_poll_keeps_the_first_terminal_timestamp_and_rejects_late_readiness(tmp_path: Path) -> None:
+    step = Step("gate", "barrier", 1, None, None, None, timeout_seconds=5)
+    cluster = FakeCluster()
+    name = "stress-gate-1"
+    cluster.jobs_state[name] = "error"
+    clock = Clock()
+
+    def wake_up(seconds: float) -> None:
+        clock.sleep(seconds)
+        cluster.files[f"barrier/gate/ready/{name}"] = b"ready"
+
+    release = _release_barrier(
+        tmp_path,
+        step,
+        "gate",
+        [(name, "workspace")],
+        {"workspace": cluster},
+        prefix="stress-gate-",
+        started=0,
+        clock=clock,
+        sleep=wake_up,
+        poll_seconds=5,
+    )
+    assert release["released"] is False
+    assert "barrier/gate/release" not in cluster.files
+    assert read_json(record_path(tmp_path, step.id, name))["terminal_seen_at"] == 0

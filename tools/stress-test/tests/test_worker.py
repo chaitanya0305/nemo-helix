@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from worker.hammer import OPERATIONS, run_hammer
+import pytest
+from worker.hammer import OPERATIONS, LiveOperations, run_hammer
 from worker.history import FLUSH_SECONDS, HistoryLog, classify
 
 
@@ -88,6 +89,48 @@ class FakeCalls:
 def test_secret_value_denial_is_expected() -> None:
     assert classify("secrets", "value_read", 403) == "expected_denial"
     assert classify("files", "file_delete", 403) == "result"
+
+
+def test_hammer_rate_excludes_cleanup_time(tmp_path: Path) -> None:
+    clock = Clock()
+
+    class SlowCleanup(FakeCalls):
+        def cleanup(self) -> None:
+            clock.sleep(90)
+            super().cleanup()
+
+    calls = SlowCleanup()
+    log = HistoryLog(tmp_path / "history.jsonl", clock=clock)
+    try:
+        rate, elapsed = run_hammer(
+            service="files",
+            duration=10,
+            rate=2,
+            payload=b"x",
+            job="job",
+            step="step",
+            clock=clock,
+            sleep=clock.sleep,
+            log=log,
+            calls=calls,
+        )
+    finally:
+        log.close()
+    assert calls.cleaned
+    assert clock.now == 100
+    assert elapsed == 10
+    assert rate == 2
+
+
+def test_transport_failure_keeps_secret_tracked_for_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = LiveOperations.__new__(LiveOperations)
+    calls._secrets_created = ["example"]
+    monkeypatch.setattr(calls, "_status", lambda _call: 0)
+    assert calls.secret_delete("example") == 0
+    assert calls._secrets_created == ["example"]
+    monkeypatch.setattr(calls, "_status", lambda _call: 200)
+    assert calls.secret_delete("example") == 200
+    assert not calls._secrets_created
 
 
 def test_history_flushes_within_30_seconds(tmp_path: Path) -> None:

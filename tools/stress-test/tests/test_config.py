@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from config import ConfigError, format_catalog, load_sweep, select_step, sweep_files
 
 SWEEP = Path(__file__).resolve().parents[1] / "sweep.yaml"
@@ -68,6 +69,30 @@ def test_catalog_lists_the_sweep_and_its_steps() -> None:
     assert "barrier-100-w2 barrier count=100 timeout=600s workspaces=2" in text
     assert "files-01 hammer count=1 duration=60s service=files rate=5/s" in text
     assert "auth-25" in text
+
+
+@pytest.mark.parametrize("rate", [float("nan"), float("inf")])
+def test_hammer_rejects_nonfinite_rate(tmp_path: Path, rate: float) -> None:
+    data = yaml.safe_load(SWEEP.read_text())
+    hammer = next(step for step in data["steps"] if step["kind"] == "hammer")
+    hammer["rate_per_second"] = rate
+    path = tmp_path / "sweep.yaml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ConfigError, match="finite"):
+        load_sweep(path)
+
+
+def test_only_configured_workloads_require_pods(tmp_path: Path) -> None:
+    data = yaml.safe_load(SWEEP.read_text())
+    data["pods"] = {"exit": data["pods"]["exit"]}
+    data["steps"] = [step for step in data["steps"] if step["id"] == "exit-01"]
+    path = tmp_path / "sweep.yaml"
+    path.write_text(yaml.safe_dump(data))
+    assert set(load_sweep(path).pods) == {"exit"}
+    data["pods"] = {}
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ConfigError, match=r"requires pods\.exit"):
+        load_sweep(path)
 
 
 def test_sweep_files_includes_the_shipped_sweep() -> None:

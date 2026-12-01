@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from config import Step, Sweep
-from records import cohort_path, history_path, read_json, step_dir
+from records import cohort_path, history_path, measured_step, read_json, step_dir
 from redact import redact
 
 _GROUPS = (
@@ -54,10 +54,11 @@ def write_report(sweep: Sweep, run_dir: Path, output_dir: Path) -> None:
         raise ReportError(f"local bundle {run_dir} does not exist")
     output_dir.mkdir(parents=True, exist_ok=True)
     meta = _meta(run_dir)
+    steps = [measured_step(run_dir, step) for step in sweep.steps]
     sections: list[str] = [_overview(sweep, meta)]
     charts: dict[str, str] = {}
     for group, kinds in _GROUPS:
-        configured = [step for step in sweep.steps if _in_group(step, group, kinds)]
+        configured = [step for step in steps if _in_group(step, group, kinds)]
         ran = [step for step in configured if _has_records(run_dir, step)]
         chart_name = f"{group}.svg"
         if ran:
@@ -179,10 +180,11 @@ def _parameter_table(rows: list[tuple[str, str]]) -> list[str]:
 
 
 def _inputs(group: str, step: Step) -> list[tuple[str, str]]:
+    count = [("Count", str(step.count)), ("Workspaces", str(step.workspaces))]
     if group == "exit":
-        return [("Count", str(step.count))]
+        return count
     if group == "idle":
-        return [("Count", str(step.count)), ("Duration", _optional(step.duration_seconds))]
+        return [*count, ("Duration", _optional(step.duration_seconds))]
     if group == "barrier":
         return [
             ("Jobs per workspace", str(step.count)),
@@ -190,7 +192,7 @@ def _inputs(group: str, step: Step) -> list[tuple[str, str]]:
             ("Timeout (s)", _optional(step.timeout_seconds)),
         ]
     rate = "" if step.rate_per_second is None else str(step.rate_per_second)
-    return [("Count", str(step.count)), ("Duration", _optional(step.duration_seconds)), ("Rate", rate)]
+    return [*count, ("Duration", _optional(step.duration_seconds)), ("Rate", rate)]
 
 
 def _optional(value: int | None) -> str:
@@ -411,8 +413,11 @@ def _stats(run_dir: Path, step: Step) -> dict[str, object]:
         if shell:
             if last == "completed":
                 completed += 1
+            if last in {"completed", "error", "cancelled"}:
                 start = _number(payload.get("submitted_at"))
                 end = _number(payload.get("finished_at"))
+                if end is None:
+                    end = _number(payload.get("terminal_seen_at"))
                 if start is not None:
                     started_at.append(start)
                 if end is not None:
@@ -462,6 +467,7 @@ def _read_history(path: Path, fetches: list[float], achieved: list[float]) -> tu
     counts: dict[str, int] = {}
     started: float | None = None
     ended: float | None = None
+    measured: float | None = None
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
@@ -485,7 +491,10 @@ def _read_history(path: Path, fetches: list[float], achieved: list[float]) -> tu
         if start is not None and end is not None:
             started = start
             ended = end
-    elapsed = ended - started if started is not None and ended is not None and ended > started else None
+            measured = _number(payload.get("measurement_seconds"))
+    elapsed = measured
+    if elapsed is None and started is not None and ended is not None and ended > started:
+        elapsed = ended - started
     return counts, elapsed
 
 

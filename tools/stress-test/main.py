@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import NoReturn, Protocol
 
 import typer
-from bundle import build_zip
+from bundle import build_zip, digest
 from cluster import ClusterWriteError
 from config import ConfigError, Step, Sweep, format_catalog, load_sweep, override_run_key, select_step, sweep_files
-from controller import clean_jobs, clean_results, execute_steps, run_job_prefix, selected_steps, step_summary
+from controller import TERMINAL, clean_jobs, clean_results, execute_steps, run_job_prefix, selected_steps, step_summary
 from helix import ContextError, HelixCluster, open_cluster
 from job_profile import ProfileError, ProfileFacts, runnable_steps, validate_profile
-from names import NameError, resource_name, union_workspace_names
-from records import marker_matches, write_json
+from names import NameError, matches_step, resource_name, union_workspace_names
+from records import marker_matches, measured_step, read_json, write_json
 from report import ReportError, report_files, write_report
 
 
@@ -61,8 +61,9 @@ DEFAULT_CONFIG = TOOL / "sweep.yaml"
 
 
 def _sweep(config: Path, run_key: str | None, step: str | None) -> Sweep:
-    path = config if config.is_file() else DEFAULT_CONFIG
-    sweep = override_run_key(load_sweep(path), run_key)
+    if not config.is_file():
+        raise ConfigError(f"sweep file {config} was not found")
+    sweep = override_run_key(load_sweep(config), run_key)
     select_step(sweep, step)
     return sweep
 
@@ -105,7 +106,7 @@ def publish(
     try:
         sweep = _sweep(config, run_key, None)
         _publish(sweep, context, job_profile, force=True)
-    except (ConfigError, NameError, ProfileError, ContextError, OSError) as exc:
+    except (ConfigError, NameError, ProfileError, ContextError, ClusterWriteError, OSError) as exc:
         _fail(exc)
 
 
@@ -169,7 +170,8 @@ def run(
         return
     try:
         primary_name = resource_name(sweep.run_key)
-        cluster, facts, base_url, auth_enabled = _open_workspace(context_name, job_profile, primary_name)
+        cluster, facts, base_url, auth_enabled = _open_workspace(context_name, job_profile, primary_name, sweep.run_key)
+        _verify_bundle_context(run_dir, base_url)
         kept, skipped = runnable_steps(chosen, auth_enabled=auth_enabled, only=step)
         validate_profile(facts, [item for item, _force in kept])
         if image_name is None and facts.task_image is None:
@@ -180,19 +182,23 @@ def run(
         opened: dict[str, HelixCluster] = {primary_name: cluster}
         for space in spaces:
             if space not in opened:
-                shard, _facts, _url, _auth = _open_workspace(context_name, job_profile, space)
+                shard, _facts, _url, _auth = _open_workspace(context_name, job_profile, space, sweep.run_key)
                 opened[space] = shard
+        legacy_workspaces = _legacy_workspaces(run_dir, sweep.run_key, base_url)
+        for space, target in opened.items():
+            target.verify_run_fileset(claim=True, legacy=space in legacy_workspaces)
         _announce(facts, auth_enabled, image_name, spaces or None)
         if skipped:
             print(f"auth is disabled; skipping {', '.join(skipped)}", file=sys.stderr)
-        worker_digest = ""
-        if any(item.kind in {"hammer", "barrier"} for item, _force in kept):
-            payload = build_zip(TOOL / "worker")
-            targets = [opened[name] for name in spaces]
-            worker_digest = targets[0].sync_worker(payload)
-            for shard in targets[1:]:
-                shard.sync_worker(payload)
-        _write_meta(run_dir, sweep, context_name, base_url, facts, auth_enabled, worker_digest, image_name)
+        needs_worker = any(item.kind in {"hammer", "barrier"} for item, _force in kept)
+        payload = build_zip(TOOL / "worker") if needs_worker else b""
+        worker_digest = digest(payload) if needs_worker else ""
+        _write_meta(
+            run_dir, sweep, context_name, base_url, facts, auth_enabled, worker_digest, image_name, list(opened)
+        )
+        if needs_worker:
+            for space in spaces:
+                opened[space].sync_worker(payload)
         code = 0
         if kept:
             code = execute_steps(
@@ -208,9 +214,10 @@ def run(
                 clock=time.monotonic,
                 sleep=time.sleep,
                 image=image_name,
+                worker_digest=worker_digest,
                 workspace_clusters=opened,
             )
-    except (ConfigError, NameError, ProfileError, ContextError, OSError) as exc:
+    except (ConfigError, NameError, ProfileError, ContextError, ClusterWriteError, OSError) as exc:
         _fail(exc)
     _finish_or_fail(
         sweep,
@@ -267,11 +274,57 @@ def clean_results_command(
     configure_logging(debug)
     try:
         sweep = _sweep(config, run_key, None)
-        cluster, _facts, _base_url, _auth, _digest = _publish(sweep, context, job_profile, force=False)
         run_dir, output_dir = _dirs(sweep.run_key)
-        clean_results(cluster, run_dir, output_dir)
-    except (ConfigError, NameError, ProfileError, ContextError, OSError) as exc:
+        spaces = _cleanup_workspaces(sweep, run_dir)
+        clusters: list[HelixCluster] = []
+        for space in spaces:
+            cluster, _facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key)
+            _verify_bundle_context(run_dir, base_url)
+            if cluster.verify_run_fileset(legacy=space in _legacy_workspaces(run_dir, sweep.run_key, base_url)):
+                if any(job.status not in TERMINAL for job in cluster.jobs(run_job_prefix(sweep.run_key))):
+                    raise ContextError(f"run {sweep.run_key} still has active jobs in {space}. Use clean-jobs first")
+                clusters.append(cluster)
+        clean_results(clusters, run_dir, output_dir)
+    except (ConfigError, NameError, ProfileError, ContextError, ClusterWriteError, OSError) as exc:
         _fail(exc)
+
+
+def _cleanup_workspaces(sweep: Sweep, run_dir: Path) -> list[str]:
+    counts = [count for step in sweep.steps for count in (step.workspaces, measured_step(run_dir, step).workspaces)]
+    recorded = _recorded_workspaces(run_dir, sweep.run_key)
+    return list(dict.fromkeys([resource_name(sweep.run_key), *recorded, *union_workspace_names(sweep.run_key, counts)]))
+
+
+def _bundle_url(run_dir: Path) -> str | None:
+    path = run_dir / "meta.json"
+    url = read_json(path).get("base_url") if path.is_file() else None
+    return url if isinstance(url, str) and url else None
+
+
+def _verify_bundle_context(run_dir: Path, base_url: str) -> None:
+    previous = _bundle_url(run_dir)
+    if previous and previous != base_url:
+        raise ContextError(f"local bundle {run_dir} belongs to {previous}. Use that cluster or a different run key")
+
+
+def _recorded_workspaces(run_dir: Path, run_key: str) -> list[str]:
+    path = run_dir / "meta.json"
+    stored = read_json(path).get("workspaces") if path.is_file() else None
+    names = list(stored) if isinstance(stored, list) else []
+    if not names:
+        names = [read_json(record).get("workspace") for record in (run_dir / "steps").glob("*/*.record.json")]
+    primary = resource_name(run_key)
+    return list(
+        dict.fromkeys(
+            name for name in names if isinstance(name, str) and (name == primary or matches_step(name, f"{primary}-"))
+        )
+    )
+
+
+def _legacy_workspaces(run_dir: Path, run_key: str, base_url: str) -> set[str]:
+    if _bundle_url(run_dir) != base_url:
+        return set()
+    return {resource_name(run_key), *_recorded_workspaces(run_dir, run_key)}
 
 
 @app.command("clean-jobs")
@@ -295,8 +348,13 @@ def clean_jobs_command(
         if workspaces is not None:
             counts.append(_workspace_count(workspaces))
         finished = True
-        for space in union_workspace_names(sweep.run_key, counts):
-            cluster, facts, _base_url, _auth = _open_workspace(context, job_profile, space)
+        run_dir, _ = _dirs(sweep.run_key)
+        spaces = list(
+            dict.fromkeys([*_cleanup_workspaces(sweep, run_dir), *union_workspace_names(sweep.run_key, counts)])
+        )
+        for space in spaces:
+            cluster, facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key)
+            _verify_bundle_context(run_dir, base_url)
             _announce(facts, _auth, spaces=[space])
             finished = (
                 clean_jobs(
@@ -315,13 +373,13 @@ def clean_jobs_command(
 
 
 def _open(sweep: Sweep, context: str | None, job_profile: str) -> tuple[HelixCluster, ProfileFacts, str, bool]:
-    return _open_workspace(context, job_profile, resource_name(sweep.run_key))
+    return _open_workspace(context, job_profile, resource_name(sweep.run_key), sweep.run_key)
 
 
 def _open_workspace(
-    context: str | None, job_profile: str, workspace: str
+    context: str | None, job_profile: str, workspace: str, run_key: str
 ) -> tuple[HelixCluster, ProfileFacts, str, bool]:
-    return open_cluster(context=context, workspace=workspace, profile_name=job_profile)
+    return open_cluster(context=context, workspace=workspace, profile_name=job_profile, run_key=run_key)
 
 
 def _override_workspaces(sweep: Sweep, count: int) -> Sweep:
@@ -342,6 +400,11 @@ def _publish(
     force: bool,
 ) -> tuple[HelixCluster, ProfileFacts, str, bool, str]:
     cluster, facts, base_url, auth_enabled = _open(sweep, context, job_profile)
+    run_dir, _ = _dirs(sweep.run_key)
+    _verify_bundle_context(run_dir, base_url)
+    cluster.verify_run_fileset(
+        claim=True, legacy=cluster.workspace in _legacy_workspaces(run_dir, sweep.run_key, base_url)
+    )
     _announce(facts, auth_enabled)
     payload = build_zip(TOOL / "worker")
     worker_digest = cluster.sync_worker(payload) if force else ""
@@ -446,6 +509,7 @@ def _write_meta(
     auth_enabled: bool,
     worker_digest: str,
     image: str | None = None,
+    workspaces: list[str] | None = None,
 ) -> None:
     write_json(
         run_dir / "meta.json",
@@ -459,6 +523,7 @@ def _write_meta(
             "ttl_seconds_active": facts.ttl_seconds_active,
             "image": image or "",
             "worker_digest": worker_digest,
+            "workspaces": list(dict.fromkeys([*_recorded_workspaces(run_dir, sweep.run_key), *(workspaces or [])])),
             "controller_version": _version(),
             "pods": {
                 kind: {

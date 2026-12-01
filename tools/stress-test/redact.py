@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 
-_SECRET_KEY = re.compile(r'("(?:token|secret|password|authorization|access_key)"\s*:\s*")([^"]*)(")')
+_SECRET_KEY = re.compile(r'("(?:token|secret|password|authorization|access_key)"\s*:\s*")(?:[^"\\]|\\.)*(")')
 _SECRET_WORD = re.compile(r"secret-[A-Za-z0-9_-]+")
 
 
@@ -16,7 +16,7 @@ def redact(text: str) -> str:
     """Replace credential-shaped values. Timing and status numbers stay."""
 
     def _hide(match: re.Match[str]) -> str:
-        return f"{match.group(1)}[redacted]{match.group(3)}"
+        return f"{match.group(1)}[redacted]{match.group(2)}"
 
     hidden = _SECRET_KEY.sub(_hide, text)
     return _SECRET_WORD.sub("[redacted]", hidden)

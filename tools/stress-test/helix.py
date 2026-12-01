@@ -27,6 +27,7 @@ from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 from redact import redact
 
 LOG_TAIL = 20
+RUN_OWNER_PATH = "run-owner.json"
 log = logging.getLogger("stress")
 
 
@@ -37,10 +38,11 @@ class ContextError(RuntimeError):
 class HelixCluster:
     """Jobs and files operations against one workspace and one run fileset."""
 
-    def __init__(self, client: NemoClient, workspace: str, fileset: str) -> None:
+    def __init__(self, client: NemoClient, workspace: str, fileset: str, run_key: str) -> None:
         self.client = client
         self.workspace = workspace
         self.fileset = fileset
+        self.run_key = run_key
         self._jobs = JobsClient.from_client(client)
         self._files = FilesClient.from_client(client)
 
@@ -64,7 +66,15 @@ class HelixCluster:
     def jobs(self, prefix: str) -> list[JobView]:
         found: list[JobView] = []
         for job in self._jobs.list_jobs(workspace=self.workspace).items():
-            if job.name.startswith(prefix):
+            if (
+                job.source == "stress-test"
+                and job.name.startswith(prefix)
+                and any(
+                    env.name == "STRESS_RUN_KEY" and env.value == self.run_key
+                    for step in job.platform_spec.steps
+                    for env in step.environment or []
+                )
+            ):
                 found.append(JobView(name=job.name, status=_status_text(job.status)))
         return found
 
@@ -84,8 +94,10 @@ class HelixCluster:
     def read_result(self, name: str) -> bytes | None:
         try:
             return self._jobs.download_job_result(workspace=self.workspace, job=name, name=RESULT_NAME).read()
-        except NemoHTTPError:
-            return None
+        except NemoHTTPError as exc:
+            if exc.status_code == 404:
+                return None
+            raise ContextError(f"cannot download result for {name}: HTTP {exc.status_code}") from exc
 
     def diagnose(self, name: str) -> dict[str, object]:
         found: dict[str, object] = {}
@@ -119,13 +131,27 @@ class HelixCluster:
     def remove_prefix(self, prefix: str) -> None:
         listed = self._files.list_files(workspace=self.workspace, name=self.fileset).data()
         for item in listed.data:
-            if prefix and not item.path.startswith(prefix):
+            if item.path == RUN_OWNER_PATH or not item.path.startswith(prefix):
                 continue
             try:
                 self._files.delete_file(workspace=self.workspace, name=self.fileset, path=item.path).data()
             except NemoHTTPError as exc:
                 if exc.status_code != 404:
                     raise
+
+    def verify_run_fileset(self, *, claim: bool = False, legacy: bool = False) -> bool:
+        expected = (json.dumps({"run_key": self.run_key}) + "\n").encode()
+        stored = self.read_file(RUN_OWNER_PATH)
+        if stored is None:
+            has_files = bool(self._files.list_files(workspace=self.workspace, name=self.fileset).data().data)
+            if legacy or (claim and not has_files):
+                self.write_file(RUN_OWNER_PATH, expected)
+                stored = self.read_file(RUN_OWNER_PATH)
+            elif not has_files:
+                return False
+        if stored != expected:
+            raise ContextError(f"fileset {self.workspace}/{self.fileset} has no verified owner for run {self.run_key}")
+        return True
 
     def sync_worker(self, payload: bytes) -> str:
         """Upload the worker zip when the fileset copy is missing or different."""
@@ -155,6 +181,7 @@ def open_cluster(
     context: str | None,
     workspace: str,
     profile_name: str,
+    run_key: str,
 ) -> tuple[HelixCluster, ProfileFacts, str, bool]:
     """Connect and resolve ``profile_name``. Auth may be off; the caller decides which steps run."""
     overrides: ConfigParams | None = {"current_context": context} if context else None
@@ -174,7 +201,7 @@ def open_cluster(
     FilesClient.from_client(client).create_fileset(
         workspace=workspace, body=CreateFilesetRequest(name=workspace), exist_ok=True
     )
-    return HelixCluster(client, workspace, workspace), facts, str(client.base_url), discovery.auth_enabled
+    return HelixCluster(client, workspace, workspace, run_key), facts, str(client.base_url), discovery.auth_enabled
 
 
 def _candidates(profiles: list[ExecutionProfile]) -> list[ProfileCandidate]:

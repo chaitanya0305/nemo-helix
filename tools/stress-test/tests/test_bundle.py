@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from bundle import BOOTSTRAP, WORKER_PATH, build_zip, digest, job_request
-from config import PodSize
-from helix import HelixCluster
+from bundle import BOOTSTRAP, WORKER_PATH, build_zip, digest, job_environment, job_request
+from config import PodSize, Step, Sweep
+from helix import ContextError, HelixCluster
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider, GPUExecutionProvider
 
@@ -26,6 +26,25 @@ class _Stored:
 
     def read(self) -> bytes:
         return self.content
+
+
+def test_job_gets_the_digest_of_the_published_worker() -> None:
+    step = Step("gate", "barrier", 1, None, None, None, timeout_seconds=30)
+    sweep = Sweep("stress", 8, {"barrier": POD}, (step,))
+    worker_digest = digest(build_zip(WORKER))
+    environment = job_environment(sweep, step, "stress-stress", worker_digest)
+    assert environment["STRESS_CODE_PATH"] == WORKER_PATH
+    assert environment["STRESS_CODE_DIGEST"] == worker_digest
+    assert BOOTSTRAP.index("hashlib.sha256(payload)") < BOOTSTRAP.index("zipped.extractall")
+
+
+def test_fileset_owner_mismatch_prevents_reclaim(monkeypatch: pytest.MonkeyPatch) -> None:
+    cluster = HelixCluster.__new__(HelixCluster)
+    cluster.workspace = cluster.fileset = "stress-example-1"
+    cluster.run_key = "example"
+    monkeypatch.setattr(cluster, "read_file", lambda _path: b'{"run_key": "example-1"}\n')
+    with pytest.raises(ContextError, match="no verified owner"):
+        cluster.verify_run_fileset(claim=True, legacy=True)
 
 
 class _Files:
@@ -89,8 +108,9 @@ def test_exit_and_idle_are_inline_shell_and_hammers_fetch_the_worker() -> None:
     barrier_executor = barrier.platform_spec.steps[0].executor
     assert isinstance(barrier_executor, CPUExecutionProvider)
     assert barrier_executor.container.entrypoint == ["python", "-c"]
-    assert "code/worker.zip" in "\n".join(barrier_executor.container.command)
-    assert "code/worker.zip" in command
+    assert "STRESS_CODE_PATH" in "\n".join(barrier_executor.container.command)
+    assert "STRESS_CODE_PATH" in command
+    assert "STRESS_CODE_DIGEST" in command
     assert "pip" not in command
     assert "uv " not in command
     assert "pip" not in BOOTSTRAP

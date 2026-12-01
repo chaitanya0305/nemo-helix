@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from config import PodSize, Step, Sweep
-from main import _finish, app, configure_logging
+from main import _cleanup_workspaces, _finish, app, configure_logging
 from records import marker_path, write_json
 from rich.text import Text
 from typer.testing import CliRunner
@@ -83,6 +83,20 @@ def test_run_rejects_an_empty_image() -> None:
     result = runner.invoke(app, ["run", "--context", "local", "--image", " "])
     assert result.exit_code == 1
     assert "--image is empty" in result.output
+
+
+def test_clean_results_rejects_a_missing_explicit_config(tmp_path: Path) -> None:
+    missing = tmp_path / "misspelled.yaml"
+    result = runner.invoke(app, ["clean-results", "--config", str(missing)])
+    assert result.exit_code == 1
+    assert f"sweep file {missing} was not found" in result.output
+
+
+def test_cleanup_recovers_workspace_count_from_the_bundle(tmp_path: Path) -> None:
+    step = Step("exit-01", "exit", 1, None, None, None)
+    sweep = Sweep("stress", 8, {}, (step,))
+    write_json(marker_path(tmp_path, step.id), {**step.measurement(), "workspaces": 2})
+    assert _cleanup_workspaces(sweep, tmp_path) == ["stress-stress", "stress-stress-1", "stress-stress-2"]
 
 
 def test_finish_writes_the_report_and_says_what_each_step_did(

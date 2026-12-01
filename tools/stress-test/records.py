@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import json
+from os import replace
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from config import Step
+from config import Step, restore_step
 
 MEASUREMENT_FIELDS = (
     "kind",
@@ -38,8 +40,16 @@ def marker_path(run_dir: Path, step_id: str) -> Path:
 
 
 def write_json(path: Path, payload: dict[str, object]) -> None:
+    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temporary:
+        temp_path = Path(temporary.name)
+        try:
+            temporary.write(encoded)
+            temporary.close()
+            replace(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
 
 
 def read_json(path: Path) -> dict[str, object]:
@@ -52,9 +62,12 @@ def read_json(path: Path) -> dict[str, object]:
 def marker_matches(run_dir: Path, step: Step, *, workspaces: int | None = None) -> bool:
     """A step is finished only when its marker stores the loaded measurement."""
     path = marker_path(run_dir, step.id)
-    if not path.is_file():
+    if not path.is_file() or (step.kind == "barrier" and not cohort_path(run_dir, step.id).is_file()):
         return False
-    stored = read_json(path)
+    return measurement_matches(read_json(path), step, workspaces=workspaces)
+
+
+def measurement_matches(stored: dict[str, object], step: Step, *, workspaces: int | None = None) -> bool:
     expected = step.measurement()
     if workspaces is not None:
         expected = {**expected, "workspaces": workspaces}
@@ -69,3 +82,11 @@ def _marker_value(stored: dict[str, object], field: str) -> object:
 
 def cohort_path(run_dir: Path, step_id: str) -> Path:
     return step_dir(run_dir, step_id) / "cohort.json"
+
+
+def measured_step(run_dir: Path, step: Step) -> Step:
+    for name in ("measurement.json", "complete.json"):
+        path = step_dir(run_dir, step.id) / name
+        if path.is_file():
+            return restore_step(step.id, read_json(path))
+    return step

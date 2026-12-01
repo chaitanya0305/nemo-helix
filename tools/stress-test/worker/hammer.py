@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from collections.abc import Callable
 from typing import Protocol
@@ -23,6 +24,9 @@ from nemo_helix_plugin.iam.types import AuthzRequest
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest, HelixSecretUpdateRequest
 from pydantic import SecretStr
+
+ACCESS_KEY_TTL_SECONDS = 300
+log = logging.getLogger("stress")
 
 # One pass through a tuple works on one object per service: it is created first and deleted last.
 FILE_OPS = (
@@ -82,7 +86,7 @@ def run_hammer(
     log: HistoryLog,
     calls: Operations,
     publish: Callable[[], None] | None = None,
-) -> float:
+) -> tuple[float, float]:
     """Round-robin the service's operations until the duration elapses."""
     operations = OPERATIONS[service]
     started = clock()
@@ -114,12 +118,12 @@ def run_hammer(
             remaining = interval - (clock() - began)
             if remaining > 0:
                 sleep(remaining)
+        elapsed = clock() - started
     finally:
         calls.cleanup()
-    elapsed = clock() - started
     if elapsed <= 0:
-        return 0
-    return index / elapsed
+        return 0.0, 0.0
+    return index / elapsed, elapsed
 
 
 def _invoke(
@@ -208,7 +212,7 @@ class LiveOperations:
                 workspace=self._workspace, body=CreateFilesetRequest(name=name), exist_ok=True
             ).data()
         )
-        if status < 300:
+        if 200 <= status < 300:
             self._filesets.append(name)
         return status
 
@@ -220,7 +224,7 @@ class LiveOperations:
 
     def fileset_delete(self, name: str) -> int:
         status = self._status(lambda: self._files.delete_fileset(workspace=self._workspace, name=name).data())
-        if status < 300 and name in self._filesets:
+        if 200 <= status < 300 and name in self._filesets:
             self._filesets.remove(name)
         return status
 
@@ -231,7 +235,7 @@ class LiveOperations:
                 workspace=self._workspace, name=fileset, path="blob", content=payload
             ).data()
         )
-        if status < 300:
+        if 200 <= status < 300:
             self._uploaded.append((fileset, "blob"))
         return status
 
@@ -250,14 +254,14 @@ class LiveOperations:
         status = self._status(
             lambda: self._files.delete_file(workspace=self._workspace, name=fileset, path="blob").data()
         )
-        if status < 300 and (fileset, "blob") in self._uploaded:
+        if 200 <= status < 300 and (fileset, "blob") in self._uploaded:
             self._uploaded.remove((fileset, "blob"))
         return status
 
     def secret_create(self, name: str) -> int:
         body = HelixSecretCreateRequest(name=name, value=SecretStr("payload"))
         status = self._status(lambda: self._secrets.create_secret(workspace=self._workspace, body=body).data())
-        if status < 300:
+        if 200 <= status < 300:
             self._secrets_created.append(name)
         return status
 
@@ -273,7 +277,7 @@ class LiveOperations:
 
     def secret_delete(self, name: str) -> int:
         status = self._status(lambda: self._secrets.delete_secret(workspace=self._workspace, name=name))
-        if status < 300 and name in self._secrets_created:
+        if 200 <= status < 300 and name in self._secrets_created:
             self._secrets_created.remove(name)
         return status
 
@@ -293,7 +297,13 @@ class LiveOperations:
 
     def access_key_create(self) -> tuple[int, str]:
         try:
-            created = self._keys.create_access_key(body=AccessKeyCreateRequest()).data()
+            created = self._keys.create_access_key(
+                body=AccessKeyCreateRequest(
+                    name=f"stress-test-{os.environ['NEMO_JOB_ID']}",
+                    expires_in_seconds=ACCESS_KEY_TTL_SECONDS,
+                    scope=["files"],
+                )
+            ).data()
         except NemoHTTPError as exc:
             return exc.status_code, ""
         except NemoClientError:
@@ -306,11 +316,16 @@ class LiveOperations:
 
     def access_key_revoke(self, jti: str) -> int:
         target = self._jtis[-1] if self._jtis else jti
-        return self._status(lambda: self._keys.revoke_access_key(jti=target).data())
+        status = self._status(lambda: self._keys.revoke_access_key(jti=target).data())
+        if (200 <= status < 300 or status == 404) and target in self._jtis:
+            self._jtis.remove(target)
+        return status
 
     def cleanup(self) -> None:
         for jti in self._jtis:
-            self._status(lambda key=jti: self._keys.revoke_access_key(jti=key).data())
+            status = self._status(lambda key=jti: self._keys.revoke_access_key(jti=key).data())
+            if not (200 <= status < 300 or status == 404):
+                log.warning("could not revoke stress access key %s (status %d)", jti, status)
         for name in self._secrets_created:
             self._status(
                 lambda secret_name=name: self._secrets.delete_secret(workspace=self._workspace, name=secret_name)

@@ -24,6 +24,7 @@ from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 WORKER_PATH = "code/worker.zip"
 RESULT_NAME = "service-stress"
 BOOTSTRAP = """
+import hashlib
 import os
 import sys
 import time
@@ -38,8 +39,10 @@ workspace = os.environ["NEMO_JOB_WORKSPACE"]
 fileset = os.environ["STRESS_FILESET"]
 client = get_task_nemo_client("jobs", workspace=workspace)
 payload = FilesClient.from_client(client).download_file(
-    workspace=workspace, name=fileset, path="code/worker.zip"
+    workspace=workspace, name=fileset, path=os.environ["STRESS_CODE_PATH"]
 ).read()
+if hashlib.sha256(payload).hexdigest() != os.environ["STRESS_CODE_DIGEST"]:
+    raise RuntimeError("stress worker archive digest does not match the submitted job")
 destination = Path("/tmp/stress-worker")
 destination.mkdir(parents=True, exist_ok=True)
 archive = destination / "worker.zip"
@@ -78,7 +81,7 @@ def barrier_exit_path(step_id: str, job: str) -> str:
     return f"barrier/{step_id}/exit/{job}"
 
 
-def job_environment(sweep: Sweep, step: Step, fileset: str) -> dict[str, str]:
+def job_environment(sweep: Sweep, step: Step, fileset: str, worker_digest: str = "") -> dict[str, str]:
     """Environment the bootstrap and worker read. Platform job variables stay unset."""
     values = {
         "STRESS_KIND": step.kind,
@@ -96,6 +99,8 @@ def job_environment(sweep: Sweep, step: Step, fileset: str) -> dict[str, str]:
         values["STRESS_SERVICE"] = step.service
     if step.rate_per_second is not None:
         values["STRESS_RATE"] = str(step.rate_per_second)
+    if step.kind in {"hammer", "barrier"}:
+        values["STRESS_CODE_DIGEST"] = worker_digest
     return values
 
 

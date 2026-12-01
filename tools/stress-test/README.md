@@ -19,7 +19,7 @@ The sweep grows the count through 1, 10, 25, 50, 100, and 500, all in one worksp
 
 ### Barrier
 
-Barrier jobs download the worker, write a ready file under `barrier/<step>/ready/<job>`, and wait. The controller writes `barrier/<step>/release` into each workspace fileset only after every job in the cohort has written ready. A job that reads the release writes `barrier` and exits 0. A job that reaches `timeout_seconds` first writes `timeout` and exits 1. If any job is still missing at the timeout, the controller does not write the release. Jobs that already reached ready then exit on their own timeout.
+Barrier jobs download the worker, write a ready file under `barrier/<step>/<attempt>/ready/<job>`, and wait. The controller writes a release file under the same attempt in each workspace fileset once every job is ready and the deadline is still open. A job that reads the release before its deadline writes `barrier` and exits 0. A job that reaches its deadline first writes `timeout` and exits 1. If a release reaches only some workspaces, the controller cancels the jobs still running and the next run drains that attempt before starting a fresh cohort.
 
 This measures whether a cohort can be active together, and how long a synchronized exit takes after the release.
 
@@ -38,9 +38,9 @@ Files, secrets, and auth hammers download the worker, then call that one service
 
 This measures how that service responds as the number of concurrent jobs grows.
 
-Throughput in the report is the mean rate each worker reported, in operations per second. It is the rate inside one job. Multiply by the count for a cluster total only when those jobs actually overlap. The operation table splits the same mean by operation, with one row per step, so a slow operation shows up next to the others. Zip fetch is the mean seconds spent downloading the worker before the calls, and it is separate from the service rate. Missing counts accepted jobs whose `service-stress` result was not copied. Partial is `yes` when any job is missing that result or its operation log.
+Throughput in the report is the mean rate each worker reported during its operation loop, in operations per second. Multiply by the count for a cluster total only when those jobs actually overlap. The operation table splits the rate by operation. Zip fetch is the mean seconds spent downloading the worker before the calls. Missing counts accepted jobs whose `service-stress` result was not copied. Partial is `yes` when any job is missing that result or its operation log.
 
-Auth steps run only when discovery says authentication is enabled. When it is off, `run` prints their ids, skips them, and does not write completion markers. `run --step` on one of those steps fails before any job is submitted.
+Auth steps run only when discovery says authentication is enabled. When it is off, `run` prints their ids and skips them. `run --step` on one of those steps fails before any job is submitted. The create sample requests a named access key scoped to Files with a five-minute expiry. The worker attempts to revoke it and logs the key identifier if cleanup fails.
 
 ### Idle
 
@@ -69,12 +69,12 @@ uv run python tools/stress-test/main.py report --context local --job-profile cpu
 
 `run` writes a short progress log to stderr. It names the steps it will run, then each step logs `preparing step N/M <id> ...`, `submitting <count> job(s)`, `started <job>`, `waiting for <count> job(s)`, `stopped <job>` or `error <job>: <reason>`, and a one-line step summary. `report: <path>` is logged when the report is written. `--debug` adds each HTTP request, each status change, and the log tail. Those lines stay in the job record either way.
 
-The marker is written after the jobs are terminal and deleted and a follow-up list of those names is empty. Hammer and barrier jobs also copy a `service-stress` result when the platform has one. A missing result stays in the report. If jobs are still listed when the wait ends, `run` stops and later steps are not submitted. A terminal job error does not by itself stop the sweep.
+The controller writes the completion marker after the jobs are terminal and deleted and a follow-up listing is empty. It retries a failed marker upload on resume using the saved measurements. Hammer jobs copy a `service-stress` result when the platform has one. A missing result stays in the report. A failed download leaves the job available for a retry. If jobs are still listed when the wait ends, `run` stops before later steps.
 
-`run` writes the report when the step or sweep stops, including when a step stops the sweep, and copies it to the run fileset. `report` rebuilds that same report from the local records. It reads the local worker bundle and does not rebuild it from the cluster. After the local files exist it copies them to the run fileset.
+`run` writes and publishes the report when the step or sweep stops. `report` rebuilds it from the local records and the saved step settings, including workspace overrides, then copies it to the run fileset.
 
 Reports are written to `tools/stress-test/output/<run_key>/`. Raw records stay in `tools/stress-test/runs/<run_key>/`. Both directories are gitignored. Pod sizes live in `sweep.yaml`. The report copies the inputs that stay the same across a section, including CPU and memory, into that section's parameter table. Columns that change stay in the comparison table.
 
-`publish` uploads the worker zip to the run fileset. `run` uploads it too when a kept step is a hammer or a barrier, and it skips the upload when the fileset already has the same digest. Publish a new zip when the worker changes. Do not rebuild the task image for a worker-only change.
+`publish` uploads the worker zip to the run fileset. `run` uploads it too for hammer or barrier steps when the fileset copy differs. Workers verify the submitted digest before extracting and running the archive.
 
-`clean-jobs` cancels and deletes every job for the run key. Losing an unpublished artifact during that reset is expected. Omit `--workspaces` to clean every workspace the sweep uses. `clean-results` deletes this run's fileset objects, the local bundle, and the report directory. It leaves the fileset in place.
+`clean-jobs` cancels and deletes stress jobs identified by the run key, including jobs with unpublished results. `clean-results` deletes stress-tool files from the run's filesets, including workspaces saved in the local bundle, then removes the local bundle and reports. It keeps the filesets and their ownership records. For a legacy fileset with no ownership record, cleanup uses a local bundle from the same cluster to verify the run.
