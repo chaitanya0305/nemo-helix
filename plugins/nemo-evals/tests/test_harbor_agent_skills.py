@@ -73,12 +73,20 @@ def _http_error(error: type[Exception], status: int) -> Exception:
     return error(httpx.Response(status, request=httpx.Request("GET", "http://platform.test/x")))
 
 
-def _platform(mocker: MockerFixture, paths: list[str], registered: dict[str, dict[str, Any]] | None = None) -> Any:
+def _platform(
+    mocker: MockerFixture,
+    paths: list[str],
+    registered: dict[str, dict[str, Any]] | None = None,
+    *,
+    paths_at_copy: list[str] | None = None,
+) -> Any:
     """The client ``client_from_platform`` hands out: the Skills in ``registered``, and FileSets with ``paths``.
 
-    One mock stands in for both the Agents and the Files client. Every FileSet holds the files at ``paths``.
+    One mock stands in for both the Agents and the Files client. Every FileSet lists the files at ``paths``,
+    and holds the files at ``paths_at_copy`` (``paths``, unless it changed) by the time the copy reads it.
     """
     registered = _REGISTERED if registered is None else registered
+    paths_at_copy = paths if paths_at_copy is None else paths_at_copy
     platform = mocker.Mock()
 
     async def get_skill(*, workspace: str, name: str) -> Any:
@@ -100,10 +108,15 @@ def _platform(mocker: MockerFixture, paths: list[str], registered: dict[str, dic
     platform.delete_fileset_by_id = AsyncMock()
 
     async def fake_download(ref: FilesetRef, destination: str, **_: Any) -> Path:
-        root = Path(destination) / ref.root
-        for path in paths:
-            (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_text(path)
+        # As the real download: `fileset` is the whole FileSet, `fileset#folder/**` only that folder.
+        fileset, pattern = ref.root.partition("#")[::2]
+        folder = pattern.removesuffix("**")
+        root = Path(destination) / fileset
+        root.mkdir(parents=True, exist_ok=True)
+        for path in paths_at_copy:
+            if path.startswith(folder):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(path)
         return root
 
     platform.download = mocker.patch(
@@ -238,7 +251,11 @@ async def test_submit_reads_each_skill_and_copies_its_files_into_the_submission_
         {"workspace": "shared", "name": "triage"},
     ]
     platform.list_files.assert_awaited_once_with(workspace="shared", name="review-skills")
-    platform.download.assert_awaited_once()
+    # Only each skill's own folder is downloaded, not the whole FileSet.
+    assert [call.args[0].root for call in platform.download.await_args_list] == [
+        "shared/review-skills#skills/review/**",
+        "shared/review-skills#skills/triage/**",
+    ]
     # The run records each reference, what it named at submit, and what was copied.
     review, triage = _skills(resolved)
     assert review["skill"] == "shared/code-review"
@@ -348,6 +365,19 @@ async def test_a_skill_whose_folder_has_no_skill_file_stops_the_submission_befor
         await resolve_harbor_agent_skills(_target(skills=[_REVIEW]), workspace="dev", async_sdk=_async_platform())
 
     platform.create_fileset.assert_not_awaited()
+
+
+async def test_a_skill_that_lost_its_skill_file_before_the_copy_is_refused_and_the_copy_deleted(
+    mocker: MockerFixture,
+) -> None:
+    """The folder is checked from a listing, then read; the read is checked too, in case it changed between."""
+    platform = _platform(mocker, ["review/SKILL.md"], paths_at_copy=["review/README.md"])
+
+    with pytest.raises(ValueError, match="skill 'review': FileSet dev/review-skills holds no `review/SKILL.md`"):
+        await resolve_harbor_agent_skills(_target(skills=[_REVIEW]), workspace="dev", async_sdk=_async_platform())
+
+    platform.upload_file.assert_not_awaited()
+    assert platform.delete_fileset_by_id.await_args.kwargs == {"workspace": "dev", "fileset_id": "snapshot-id"}
 
 
 async def test_a_deferred_copy_is_named_at_resolution_and_taken_only_by_its_write(mocker: MockerFixture) -> None:

@@ -350,16 +350,30 @@ def test_a_built_in_agents_mcp_servers_and_skills_are_part_of_the_request_identi
         {"result_ignore_patterns": []},
     ],
 )
-def test_digest_hashes_the_exact_compact_json_projection(run_body, retention_settings):
-    """Omitted and empty retention settings preserve the pre-upgrade request digest."""
+@pytest.mark.parametrize(
+    ("source", "hashed_source"),
+    [
+        # A built-in agent's new fields, left unset, stay out of the digest.
+        (None, {"name": "oracle", "model": None}),
+        # A registered agent's `files` and `fileset_id` were hashed before those fields existed for a built-in one.
+        (
+            {"agent": "default/my-agent"},
+            {"agent": "default/my-agent", "environment": None, "files": None, "fileset_id": None},
+        ),
+    ],
+)
+def test_digest_hashes_the_exact_compact_json_projection(run_body, retention_settings, source, hashed_source):
+    """Omitted and empty settings preserve the pre-upgrade request digest."""
     run_body["spec"].update(retention_settings)
+    if source is not None:
+        run_body["spec"]["target"] = {"kind": "harbor", "source": source}
     request = TasksetRunInput.model_validate(run_body)
     expected_body = {
         "spec": {
             "tasks": "default/sort-suite",
             "target": {
                 "kind": "harbor",
-                "source": {"name": "oracle", "model": None},
+                "source": hashed_source,
                 "agent_kwargs": {},
                 "env_secrets": {},
                 "env_vars": {},

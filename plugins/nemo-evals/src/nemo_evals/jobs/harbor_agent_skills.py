@@ -14,6 +14,7 @@ Harbor, which copies each skill into every trial's container.
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import tempfile
 from collections.abc import Iterable, Sequence
@@ -196,6 +197,9 @@ async def _copy_skills(
 
     A failure after the FileSet was created deletes it again, so a failed submission leaves no half-copied
     FileSet behind.
+
+    Raises:
+        ValueError: A skill's folder no longer holds a ``SKILL.md``.
     """
     description = f"Agent skills as evaluated: {', '.join(skill.name for skill in skills)}."
     allocated = (
@@ -208,16 +212,17 @@ async def _copy_skills(
     try:
         with tempfile.TemporaryDirectory(prefix=".agent-skills-snapshot-") as directory:
             fs = AsyncFilesetFileSystem(client=files)
-            downloaded: dict[str, Path] = {}
-            for skill in skills:
+            for index, skill in enumerate(skills):
                 source = skill_source(skill)
-                if source.fileset not in downloaded:
-                    downloaded[source.fileset] = Path(
-                        await _download_fileset_ref(FilesetRef(root=source.fileset), directory, fs=fs)
-                    )
-                root = downloaded[source.fileset] / source.path if source.path else downloaded[source.fileset]
+                # Only the skill's own folder is read: its FileSet may hold far more than the skill.
+                ref = f"{source.fileset}#{glob.escape(source.path)}/**" if source.path else source.fileset
+                fileset_root = Path(await _download_fileset_ref(FilesetRef(root=ref), f"{directory}/{index}", fs=fs))
+                root = fileset_root / source.path if source.path else fileset_root
+                skill_files = sorted(p for p in root.rglob("*") if p.is_file())
+                # The folder was checked from a listing, before this read; it may have changed since.
+                require_skill_file((p.relative_to(fileset_root).as_posix() for p in skill_files), skill)
                 digest = hashlib.sha256()
-                for path in sorted(p for p in root.rglob("*") if p.is_file()):
+                for path in skill_files:
                     relative = path.relative_to(root).as_posix()
                     content = path.read_bytes()
                     digest.update(f"{relative}\0{hashlib.sha256(content).hexdigest()}\n".encode())

@@ -702,11 +702,18 @@ class CreateComputeSpecRequest(ComputeSpecInline):
     name: str = Field(description="Unique compute-spec name within the workspace.")
 
 
+#: A Skill's name: one segment of :data:`ENTITY_REF_PATTERN`, so a run can refer to the Skill, that doesn't
+#: start with a dot, since an agent's harness skips such a folder when it looks for skills.
+SKILL_NAME_PATTERN = r"^[\w\-][\w\-.]*$"
+
+
 class CreateSkillRequest(SkillInline):
     """Request body for ``POST /v2/workspaces/{workspace}/skills``."""
 
     name: str = Field(
-        description="Unique skill name within the workspace. It is the folder an agent finds the skill under."
+        pattern=SKILL_NAME_PATTERN,
+        description="Unique skill name within the workspace. It is the folder an agent finds the skill under: "
+        "letters, digits, `_`, `-` and `.`, not starting with a dot.",
     )
 
 

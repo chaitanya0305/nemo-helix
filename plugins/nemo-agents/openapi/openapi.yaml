@@ -4184,9 +4184,11 @@ components:
           description: Where the skill's files live.
         name:
           type: string
+          pattern: ^[\w\-][\w\-.]*$
           title: Name
-          description: Unique skill name within the workspace. It is the folder an
-            agent finds the skill under.
+          description: 'Unique skill name within the workspace. It is the folder an
+            agent finds the skill under: letters, digits, `_`, `-` and `.`, not starting
+            with a dot.'
       type: object
       required:
       - source

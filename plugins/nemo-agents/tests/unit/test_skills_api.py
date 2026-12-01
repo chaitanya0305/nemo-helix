@@ -80,6 +80,10 @@ def test_a_source_fileset_named_without_a_workspace_is_the_skills_own() -> None:
     ("body", "message"),
     [
         ({"name": "x"}, "Field required"),
+        # A run couldn't refer to these names, or an agent's harness would skip their folder.
+        ({"name": "review@v2", "source": {"fileset": "review-skills"}}, "should match pattern"),
+        ({"name": "team/review", "source": {"fileset": "review-skills"}}, "should match pattern"),
+        ({"name": ".hidden", "source": {"fileset": "review-skills"}}, "should match pattern"),
         ({"name": "x", "source": {"path": "review"}}, "Field required"),
         ({"name": "x", "source": {"fileset": "default/review-skills#review"}}, "must name a whole FileSet"),
         ({"name": "x", "source": {"fileset": "review-skills", "path": "../other"}}, "must be a folder"),

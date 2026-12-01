@@ -11,7 +11,7 @@ from typing import Literal, Self
 
 from nemo_evals.api.fields import TasksetRef
 from nemo_evals.harbor.remote.profile import SandboxSelection
-from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, HarborRunnerTarget
+from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, HarborBuiltinAgentSource, HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
@@ -264,7 +264,9 @@ def request_digest(req: TasksetRunInput) -> str:
     if isinstance(req.spec.target, HarborRunnerTarget) and not req.spec.target.closed_book and isinstance(target, dict):
         target.pop("closed_book", None)
     source = target.get("source") if isinstance(target, dict) else None
-    if isinstance(req.spec.target, HarborRunnerTarget) and isinstance(source, dict):
+    # Only a built-in agent's fields are new. A registered agent's `files` and `fileset_id` were always hashed.
+    harbor_source = req.spec.target.source if isinstance(req.spec.target, HarborRunnerTarget) else None
+    if isinstance(harbor_source, HarborBuiltinAgentSource) and isinstance(source, dict):
         for field in ("mcp_servers", "skills", "files", "fileset_id"):
             if not source.get(field):
                 source.pop(field, None)
