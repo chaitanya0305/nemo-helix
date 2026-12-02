@@ -241,6 +241,9 @@ def _compute_histogram(values: list[float], num_bins: int = 10) -> Histogram:
         lower = min_val + i * bin_width
         upper = min_val + (i + 1) * bin_width
         if i == num_bins - 1:
+            # `min_val + num_bins * bin_width` can round below `max_val` (0.1 to 0.3 gives
+            # 0.29999999999999993), which would leave the maximum out of every bin.
+            upper = max_val
             count = sum(1 for v in values if lower <= v <= upper)
         else:
             count = sum(1 for v in values if lower <= v < upper)
