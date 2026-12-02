@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import { getBuildThenDeployRequest } from '@studio/api/agents/buildThenDeploy';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
@@ -114,7 +115,11 @@ interface Scenario {
 
 const mockHelix = ({ filesetExists = false, agentExists = false }: Scenario = {}) => {
   const uploaded: string[] = [];
-  const created: { name?: string; config?: { models?: { default?: { model?: string } } } }[] = [];
+  const created: {
+    name?: string;
+    config?: { models?: { default?: { model?: string } } };
+    labels?: Record<string, string>;
+  }[] = [];
   const filesets: { storage?: unknown }[] = [];
   const deleted: string[] = [];
   const deployments: { agent?: string; deployment_mode?: string }[] = [];
@@ -629,6 +634,7 @@ describe('NewAgentModal GitHub import', () => {
     await submit(dialog, user);
 
     await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]?.labels).toEqual({ [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub });
     expect(uploaded).toHaveLength(0);
     expect(filesets[0]?.storage).toEqual({
       type: 'github',
@@ -1092,7 +1098,7 @@ describe('NewAgentModal imported traces tab', () => {
 
     const panel = within(within(dialog).getByRole('tabpanel'));
     expect(panel.getByText('Coding agent prompt')).not.toBeVisible();
-    await user.click(panel.getByText('Use a skill to import traces instead'));
+    await user.click(panel.getByText('Or have a coding agent import them with a skill'));
 
     await waitFor(() => expect(panel.getByText('Coding agent prompt')).toBeVisible());
   });
@@ -1153,7 +1159,13 @@ describe('NewAgentModal imported traces tab', () => {
       await user.click(register);
 
       expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
-      expect(created).toEqual([{ name: 'billing-agent', config: {} }]);
+      expect(created).toEqual([
+        {
+          name: 'billing-agent',
+          config: {},
+          labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.Traces },
+        },
+      ]);
       expect(deployments).toEqual([]);
     });
 

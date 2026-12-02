@@ -38,6 +38,7 @@ import {
   UploadRoot,
   UploadTrigger,
 } from '@nvidia/foundations-react-core';
+import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
 import { useCreateAgentFromGitHub } from '@studio/api/agents/useCreateAgentFromGitHub';
 import { useCreateAgentFromUpload } from '@studio/api/agents/useCreateAgentFromUpload';
@@ -425,11 +426,16 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const createFromTraces = async () => {
     if (!chosenTracedAgent) return;
     deployAfterCreate.current = null;
-    await createTracedAgent({ workspace, data: { name: chosenTracedAgent, config: {} } }).catch(
-      () => {
-        // Rendered in the error banner.
-      }
-    );
+    await createTracedAgent({
+      workspace,
+      data: {
+        name: chosenTracedAgent,
+        config: {},
+        labels: agentSourceLabels(AgentSource.Traces),
+      },
+    }).catch(() => {
+      // Rendered in the error banner.
+    });
   };
 
   const importTraceFiles = async () => {
@@ -679,29 +685,38 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
               <TraceFileImportPanel
                 traceImport={traceImport}
                 slotAction={
-                  <Flex justify="end">
-                    <LoadingButton
-                      kind="secondary"
-                      onClick={() => void importTraceFiles()}
-                      disabled={!traceImport.canImport || busy}
-                      loading={traceImport.isImporting}
-                    >
-                      {traceImport.isImporting ? IMPORTING_LABEL : 'Import files'}
-                    </LoadingButton>
-                  </Flex>
+                  <LoadingButton
+                    kind="secondary"
+                    onClick={() => void importTraceFiles()}
+                    disabled={!traceImport.canImport || busy}
+                    loading={traceImport.isImporting}
+                  >
+                    {traceImport.isImporting ? IMPORTING_LABEL : 'Import files'}
+                  </LoadingButton>
                 }
               />
               <AccordionRoot collapsible>
                 <AccordionItem value="skill" className="border-b-0">
                   <AccordionTrigger chevronPosition="start">
-                    Use a skill to import traces instead
+                    Or have a coding agent import them with a skill
                   </AccordionTrigger>
                   <AccordionContent className="pt-density-md">
-                    <TraceImportSkillPrompt workspace={workspace} />
+                    <Stack gap="density-md">
+                      <Text kind="body/regular/sm" color="subtle">
+                        Once it&apos;s done, the agent appears in the list below.
+                      </Text>
+                      <TraceImportSkillPrompt workspace={workspace} />
+                    </Stack>
                   </AccordionContent>
                 </AccordionItem>
               </AccordionRoot>
-              <Divider />
+              <Flex align="center" gap="density-md">
+                <Divider className="flex-1" />
+                <Text kind="label/semibold/sm" className="text-secondary">
+                  OR
+                </Text>
+                <Divider className="flex-1" />
+              </Flex>
               {!tracedAgents.isLoading && tracedAgents.names.length === 0 ? (
                 <Text kind="body/regular/sm" color="subtle" data-testid="no-traced-agents">
                   No unregistered agents found in ingested traces yet. Import traces whose records
@@ -709,7 +724,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                 </Text>
               ) : (
                 <Stack gap="density-sm">
-                  <Label>Unregistered agents that appear in ingested traces</Label>
+                  <Label>Choose an unregistered agent from ingested traces</Label>
                   <Select
                     aria-label="Agent from imported traces"
                     value={chosenTracedAgent}

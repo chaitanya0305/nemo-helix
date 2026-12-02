@@ -9,6 +9,7 @@ import {
   AccordionRoot,
   AccordionTrigger,
   Checkbox,
+  Flex,
   FormField,
   Stack,
   Text,
@@ -82,20 +83,25 @@ export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
       </Text>
 
       <Stack gap="density-md">
-        <FileUpload
-          label="Trace files"
-          accept={TRACE_FILE_ACCEPT}
-          files={files.length > 0 ? files.map(({ file }) => file) : undefined}
-          disabled={isImporting}
-          onDropAccepted={(accepted) => void traceImport.addFiles(accepted)}
-          onRemoveFile={(file) => {
-            const selected = files.find((candidate) => candidate.file === file);
-            if (selected) {
-              traceImport.removeFile(selected.id);
-            }
-          }}
-          renderFileTag={renderTraceFileTag}
-        />
+        <Flex align="end" gap="density-md">
+          <Stack className="min-w-0 flex-1">
+            <FileUpload
+              label="Trace files"
+              accept={TRACE_FILE_ACCEPT}
+              files={files.length > 0 ? files.map(({ file }) => file) : undefined}
+              disabled={isImporting}
+              onDropAccepted={(accepted) => void traceImport.addFiles(accepted)}
+              onRemoveFile={(file) => {
+                const selected = files.find((candidate) => candidate.file === file);
+                if (selected) {
+                  traceImport.removeFile(selected.id);
+                }
+              }}
+              renderFileTag={renderTraceFileTag}
+            />
+          </Stack>
+          {slotAction}
+        </Flex>
         {undetected.map(({ id, label, detection }) => (
           <Text key={id} kind="body/regular/xs" className="text-feedback-danger">
             {label}: {detection.format === null ? detection.message : ''}
@@ -176,8 +182,6 @@ export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
           )}
         </Stack>
       )}
-
-      {slotAction}
 
       {results && <ImportTracesResultList results={results} insightsResults={insightsResults} />}
     </Stack>
