@@ -196,8 +196,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   });
 
   const traceImport = useTraceFileImport({ open, workspace });
-  const tracedAgents = useTraceAgentNames(workspace, open && onTracesTab);
-  const hasTracedAgents = tracedAgents.names.length > 0;
+  // Fetched on open, not on the tab, so switching to the tab does not reflow the modal.
+  const tracedAgents = useTraceAgentNames(workspace, open);
+  const hasTracedAgents = tracedAgents.isLoading || tracedAgents.names.length > 0;
   const hasTraceFiles = traceImport.files.length > 0;
   const existingNamedAgents = useRegisteredAgentNames(
     workspace,

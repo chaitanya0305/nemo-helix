@@ -102,7 +102,7 @@ export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
                 }
               }}
               renderFileTag={renderTraceFileTag}
-              filesClassName="max-h-32 overflow-y-auto"
+              filesClassName="max-h-32 w-full overflow-y-auto"
             />
           </Stack>
           {slotAction}
