@@ -230,7 +230,7 @@ class HarborRuntimeConfig(BaseModel):
         description=(
             "MCP servers the agent gets in every trial, on top of the ones its task declares; a server named "
             "like a task's replaces it. Harbor gives them no environment variables or headers, so they carry no "
-            "secrets. The agent must support MCP servers; ``oracle`` and ``nop`` don't."
+            "secrets. The agent must support MCP servers; some don't, for example ``oracle`` and ``nop``."
         ),
     )
     skills: list[Path] = Field(
@@ -238,7 +238,7 @@ class HarborRuntimeConfig(BaseModel):
         description=(
             "Local directories of agent skills Harbor copies into every trial's container for the agent. Each "
             "is one skill (it holds a ``SKILL.md``) or a folder of skills (each child folder holds one). The "
-            "agent must support skills; ``oracle`` and ``nop`` don't."
+            "agent must support skills; some don't, for example ``oracle`` and ``nop``."
         ),
     )
     n_attempts: int = Field(default=1, ge=1, description="Number of attempts Harbor runs per task.")

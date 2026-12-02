@@ -800,9 +800,9 @@ in its own configuration, and an imported agent takes neither.
     skill, the `source` its Skill pointed to and a `digest`, a SHA-256 of the copied files.
   - An evaluation job deletes its copy once it succeeds; a Kubernetes taskset run keeps it.
   - Harbor copies the skills into each trial's container, where the agent finds them.
-- The agent must support what it is given. `oracle`, `nop` and `aider` support neither, and some
-  agents, such as `openhands`, support MCP servers but not skills. Submit refuses a run whose agent
-  doesn't.
+- The agent must support what it is given. Some agents support neither, for example `oracle`, `nop`
+  and `aider`, and some support MCP servers but not skills, for example `openhands`. Submit refuses
+  a run whose agent doesn't.
 
 In a standalone SDK run, set them on the config: `HarborRuntimeConfig(mcp_servers=[...], skills=[Path("./skills")])`.
 There `skills` is a list of local directories, each one skill or a folder of skills, and applies to

@@ -343,6 +343,9 @@ class HarborBuiltinAgentSource(BaseModel):
         hidden = sorted(skill.name for skill in self.skills if skill.name.startswith("."))
         if hidden:
             raise ValueError(f"a skill's name can't start with a dot: {', '.join(hidden)}")
+        # Reading an agent's capabilities imports its module, so only a source that needs them pays for it.
+        if not self.mcp_servers and not self.skills:
+            return self
         capabilities = harbor_agent_capabilities(self.name)
         if capabilities is None:  # not a built-in agent: the run refuses the name itself
             return self
