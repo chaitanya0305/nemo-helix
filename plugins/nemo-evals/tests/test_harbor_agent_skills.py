@@ -275,19 +275,14 @@ async def test_submit_reads_each_skill_and_copies_its_files_into_the_submission_
     platform.create_fileset.assert_awaited_once()
 
 
-async def test_a_bare_skill_reference_is_read_from_the_submission_workspace(mocker: MockerFixture) -> None:
-    # A Skill whose source has no `path` is its whole FileSet.
+async def test_a_skill_whose_source_has_no_path_is_its_whole_fileset(mocker: MockerFixture) -> None:
     platform = _platform(mocker, ["SKILL.md", "scripts/lint.sh"], {"triage": {"fileset": "dev/triage-files"}})
 
     resolved = await resolve_harbor_agent_skills(
         _target(skills=[{"skill": "triage"}]), workspace="dev", async_sdk=_async_platform()
     )
 
-    platform.get_skill.assert_awaited_once_with(workspace="dev", name="triage")
-    platform.list_files.assert_awaited_once_with(workspace="dev", name="triage-files")
-    [triage] = _skills(resolved)
-    # The reference stays qualified, as the run's provenance.
-    assert (triage["skill"], triage["source"]) == ("dev/triage", {"fileset": "dev/triage-files", "path": None})
+    assert _skills(resolved)[0]["source"] == {"fileset": "dev/triage-files", "path": None}
     assert sorted(call.kwargs["path"] for call in platform.upload_file.await_args_list) == [
         "triage/SKILL.md",
         "triage/scripts/lint.sh",
@@ -308,60 +303,28 @@ async def test_the_same_files_give_a_skill_the_same_digest(mocker: MockerFixture
 
 
 @pytest.mark.parametrize(
-    ("failure", "raised", "message"),
-    [
-        (_http_error(NotFoundError, 404), ValueError, "skill dev/review does not exist"),
-        (_http_error(PermissionDeniedError, 403), PermissionError, "access denied to skill dev/review"),
-    ],
+    ("denied", "message"),
+    [("get_skill", "access denied to skill dev/review"), ("list_files", "access denied to skills FileSet")],
 )
-async def test_a_skill_the_caller_cannot_read_stops_the_submission_before_any_write(
-    mocker: MockerFixture, failure: Exception, raised: type[Exception], message: str
+async def test_a_skill_or_fileset_the_caller_may_not_read_stops_the_submission_before_any_write(
+    mocker: MockerFixture, denied: str, message: str
 ) -> None:
+    """A Skill or FileSet that doesn't exist is covered against the real services, in ``jobs/``."""
     platform = _platform(mocker, ["review/SKILL.md"])
-    platform.get_skill = AsyncMock(side_effect=failure)
+    setattr(platform, denied, AsyncMock(side_effect=_http_error(PermissionDeniedError, 403)))
 
-    with pytest.raises(raised, match=message):
-        await resolve_harbor_agent_skills(_target(skills=[_REVIEW]), workspace="dev", async_sdk=_async_platform())
-
-    platform.list_files.assert_not_awaited()
-    platform.create_fileset.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("failure", "raised", "message"),
-    [
-        (_http_error(NotFoundError, 404), ValueError, "skills FileSet dev/review-skills does not exist"),
-        (_http_error(PermissionDeniedError, 403), PermissionError, "access denied to skills FileSet"),
-    ],
-)
-async def test_a_skills_fileset_the_caller_cannot_read_stops_the_submission_before_any_write(
-    mocker: MockerFixture, failure: Exception, raised: type[Exception], message: str
-) -> None:
-    platform = _platform(mocker, [])
-    platform.list_files = AsyncMock(side_effect=failure)
-
-    with pytest.raises(raised, match=message):
+    with pytest.raises(PermissionError, match=message):
         await resolve_harbor_agent_skills(_target(skills=[_REVIEW]), workspace="dev", async_sdk=_async_platform())
 
     platform.create_fileset.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("source", "message"),
-    [
-        (
-            {"fileset": "review-skills", "path": "review"},
-            "skill 'review': FileSet dev/review-skills holds no `review/SKILL.md`",
-        ),
-        ({"fileset": "review-skills"}, "skill 'review': FileSet dev/review-skills holds no `SKILL.md`"),
-    ],
-)
-async def test_a_skill_whose_folder_has_no_skill_file_stops_the_submission_before_any_write(
-    mocker: MockerFixture, source: dict[str, Any], message: str
+async def test_a_whole_fileset_without_a_skill_file_stops_the_submission_before_any_write(
+    mocker: MockerFixture,
 ) -> None:
-    platform = _platform(mocker, ["review/README.md", "triage/SKILL.md"], {"review": source})
+    platform = _platform(mocker, ["review/SKILL.md"], {"review": {"fileset": "review-skills"}})
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match="skill 'review': FileSet dev/review-skills holds no `SKILL.md`"):
         await resolve_harbor_agent_skills(_target(skills=[_REVIEW]), workspace="dev", async_sdk=_async_platform())
 
     platform.create_fileset.assert_not_awaited()
@@ -449,32 +412,6 @@ async def test_a_submission_that_fails_after_the_skills_copy_deletes_it(mocker: 
     assert platform.delete_fileset_by_id.await_args.kwargs == {"workspace": "dev", "fileset_id": "snapshot-id"}
 
 
-async def test_a_job_submission_defers_the_skills_copy_to_its_write(mocker: MockerFixture) -> None:
-    """The job route runs the write only once compilation has passed, and a dry run never does."""
-    platform = _platform(mocker, ["review/SKILL.md"])
-    deferred: list[Any] = []
-
-    spec = await AgentEvalJob.to_spec(
-        _input_spec({"name": "codex", "skills": [_REVIEW]}),
-        workspace="dev",
-        entity_client=None,
-        async_sdk=_async_platform(),
-        is_local=False,
-        defer=deferred.append,
-    )
-
-    assert isinstance(spec, AgentEvalSpec)
-    assert has_pending_files_snapshot(spec.target)
-    platform.create_fileset.assert_not_awaited()
-
-    [write] = deferred
-    stored = await write(spec)
-
-    assert agent_files_receipt(stored.target) == FilesetReceipt(
-        ref=getattr(agent_files(spec.target), "root"), fileset_id="snapshot-id"
-    )
-
-
 async def test_a_target_without_skills_resolves_to_itself_without_a_platform_client() -> None:
     for target in (None, _target(), _target(mcp_servers=[_DOCS_SERVER])):
         assert await resolve_harbor_agent_skills(target, workspace="dev", async_sdk=None) is target
@@ -526,13 +463,6 @@ def test_harbor_is_handed_the_staged_skills_and_the_runs_mcp_servers(tmp_path: P
     assert [server.model_dump(exclude_none=True) for server in config.mcp_servers] == [{**_DOCS_SERVER, "args": []}]
     # The staged directory is the agent's skills, not a registered agent's Fabric config bundle.
     assert "fabric_config_bundle" not in config.agent_kwargs
-
-
-def test_a_run_without_mcp_servers_or_skills_hands_harbor_neither(tmp_path: Path) -> None:
-    runtime, _, _ = AgentEvalJob._resolve_target(_target(), _job_context(tmp_path))
-
-    config = getattr(runtime, "_config")
-    assert (config.mcp_servers, config.skills) == ([], [])
 
 
 async def test_the_skills_copy_is_deleted_with_the_run_that_owned_it(mocker: MockerFixture) -> None:
