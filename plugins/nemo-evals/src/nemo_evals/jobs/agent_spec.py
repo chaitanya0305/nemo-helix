@@ -346,7 +346,13 @@ class HarborBuiltinAgentSource(BaseModel):
         # Reading an agent's capabilities imports its module, so only a source that needs them pays for it.
         if not self.mcp_servers and not self.skills:
             return self
-        capabilities = harbor_agent_capabilities(self.name)
+        try:
+            capabilities = harbor_agent_capabilities(self.name)
+        except ImportError as error:
+            # Raised as it is, this would be a server error rather than a refused run.
+            raise ValueError(
+                f"Harbor agent {self.name!r} can't be loaded to check what it supports: {error}"
+            ) from error
         if capabilities is None:  # not a built-in agent: the run refuses the name itself
             return self
         if self.mcp_servers and not capabilities.mcp_servers:
