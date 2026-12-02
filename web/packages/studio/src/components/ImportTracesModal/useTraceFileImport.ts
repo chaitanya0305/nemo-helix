@@ -15,12 +15,13 @@ import { queryClient } from '@studio/api/queryClient';
 import {
   DEFAULT_SPANS_SOURCE,
   ingestTraceFiles,
+  namedAgentsOf,
   readTraceFile,
   type SelectedTraceFile,
 } from '@studio/components/ImportTracesModal/ingestTraceFiles';
 import { isLightningModel } from '@studio/components/ImportTracesModal/modelGuidance';
 import type { ImportTraceResult } from '@studio/components/ImportTracesModal/types';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 /** Formats whose records carry no agent field, so an agent-scoped import cannot reattribute them. */
 const UNATTRIBUTABLE_FORMATS = new Set(['chat-completions', 'otlp-protobuf']);
@@ -54,6 +55,8 @@ export interface TraceFileImport {
   workspace: string;
   agent?: string;
   files: SelectedTraceFile[];
+  /** Agents the selected files' records name, before any override. */
+  namedAgents: string[];
   addFiles: (selected: File[]) => Promise<void>;
   removeFile: (id: string) => void;
   clearFiles: () => void;
@@ -76,8 +79,11 @@ export interface TraceFileImport {
   insightsResults: InsightsTriggerResult[] | null;
   isImporting: boolean;
   canImport: boolean;
-  /** Resolves to null when `reset` ran while the import was in flight. */
-  runImport: () => Promise<TraceFileImportOutcome | null>;
+  /**
+   * Resolves to null when `reset` ran while the import was in flight. `agent` overrides the
+   * hook's own for this run only.
+   */
+  runImport: (options?: { agent?: string }) => Promise<TraceFileImportOutcome | null>;
   reset: () => void;
 }
 
@@ -164,7 +170,9 @@ export const useTraceFileImport = ({
   const removeFile = (id: string) =>
     setFiles((current) => current.filter((file) => file.id !== id));
 
-  const runImport = async (): Promise<TraceFileImportOutcome | null> => {
+  const runImport = async (
+    options: { agent?: string } = {}
+  ): Promise<TraceFileImportOutcome | null> => {
     const generation = ++importGeneration.current;
     const superseded = () => generation !== importGeneration.current;
     setIsImporting(true);
@@ -173,7 +181,7 @@ export const useTraceFileImport = ({
     try {
       const { results: imported, agents } = await ingestTraceFiles(files, {
         workspace,
-        agent,
+        agent: options.agent ?? agent,
         source: source.trim() || DEFAULT_SPANS_SOURCE,
       });
 
@@ -229,6 +237,10 @@ export const useTraceFileImport = ({
   };
 
   const importable = files.filter(({ detection }) => detection.format !== null);
+  const namedAgents = useMemo(
+    () => [...new Set(files.flatMap(namedAgentsOf))].sort((a, b) => a.localeCompare(b)),
+    [files]
+  );
   const needsSource = importable.some(({ detection }) => detection.format === 'spans');
   const unattributable =
     !!agent &&
@@ -246,6 +258,7 @@ export const useTraceFileImport = ({
     workspace,
     agent,
     files,
+    namedAgents,
     addFiles,
     removeFile,
     clearFiles,

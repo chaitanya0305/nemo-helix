@@ -30,11 +30,13 @@ const TRACE_FILE_ACCEPT = {
 interface TraceFileImportPanelProps {
   traceImport: TraceFileImport;
   slotAction?: ReactNode;
+  description?: ReactNode;
 }
 
 export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
   traceImport,
   slotAction,
+  description,
 }) => {
   const {
     workspace,
@@ -70,17 +72,19 @@ export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
 
   return (
     <Stack gap="density-2xl">
-      <Text className="text-secondary" kind="body/regular/sm">
-        Each file is read as ATIF, direct spans, captured chat completions, or an OTLP protobuf, and
-        sent to the matching Intake endpoint for workspace <strong>{workspace}</strong>.
-        {agent && (
-          <>
-            {' '}
-            Records that carry an agent are attributed to <strong>{agent}</strong>, overriding the
-            name in the file.
-          </>
-        )}
-      </Text>
+      {description ?? (
+        <Text className="text-secondary" kind="body/regular/sm">
+          Each file is read as ATIF, direct spans, captured chat completions, or an OTLP protobuf,
+          and sent to the matching Intake endpoint for workspace <strong>{workspace}</strong>.
+          {agent && (
+            <>
+              {' '}
+              Records that carry an agent are attributed to <strong>{agent}</strong>, overriding the
+              name in the file.
+            </>
+          )}
+        </Text>
+      )}
 
       <Stack gap="density-md">
         <Flex align="end" gap="density-md">
@@ -98,6 +102,7 @@ export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
                 }
               }}
               renderFileTag={renderTraceFileTag}
+              filesClassName="max-h-32 overflow-y-auto"
             />
           </Stack>
           {slotAction}
@@ -120,6 +125,7 @@ export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
       {traceImport.needsSource && (
         <FormField
           slotLabel="Span source"
+          status={invalidSource ? 'error' : undefined}
           slotError={
             invalidSource
               ? 'Use letters, digits, and . _ - only, starting with a letter or digit.'

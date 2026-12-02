@@ -10,15 +10,18 @@ interface TraceImportSkillPromptProps {
   workspace: string;
   agent?: string;
   className?: string;
+  headerless?: boolean;
 }
 
 export const TraceImportSkillPrompt: FC<TraceImportSkillPromptProps> = ({
   workspace,
   agent,
   className,
+  headerless,
 }) => (
   <CodingAgentPromptEditor
     prompt={traceImportPrompt({ workspace, agent, baseUrl: PLATFORM_BASE_URL })}
     className={className}
+    headerless={headerless}
   />
 );

@@ -9,6 +9,8 @@ interface CodingAgentPromptEditorProps {
   /** The prompt to display and copy. */
   prompt: string;
   className?: string;
+  /** Drop the actions row and pin the copy button inside the code, for hosts that already title it. */
+  headerless?: boolean;
 }
 
 /**
@@ -18,6 +20,7 @@ interface CodingAgentPromptEditorProps {
 export const CodingAgentPromptEditor: FC<CodingAgentPromptEditorProps> = ({
   prompt,
   className = 'h-64',
+  headerless = false,
 }) => {
   const { success } = useToast();
 
@@ -28,13 +31,16 @@ export const CodingAgentPromptEditor: FC<CodingAgentPromptEditorProps> = ({
         value={prompt}
         language="text"
         kind="block"
-        className="flex h-full min-h-0 flex-col"
-        slotActions={<Text kind="body/semibold/sm">Coding agent prompt</Text>}
+        className={`flex h-full min-h-0 flex-col ${headerless ? '!rounded-none !border-0' : ''}`}
+        copyButton={headerless ? 'inline' : 'header'}
+        slotActions={
+          headerless ? undefined : <Text kind="body/semibold/sm">Coding agent prompt</Text>
+        }
         onCopySuccess={() => success('Prompt copied — paste it into your coding agent.')}
         attributes={{
           CodeSnippetCode: {
             className:
-              'min-h-0 flex-1 overflow-auto [&_code]:whitespace-pre-wrap [&_code]:break-words [&_pre]:whitespace-pre-wrap',
+              'min-h-0 flex-1 overflow-auto [&_code]:whitespace-pre-wrap [&_code]:break-words [&_pre]:whitespace-pre-wrap [&>pre]:![inline-size:auto]',
           },
         }}
       />

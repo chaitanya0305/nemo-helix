@@ -54,6 +54,8 @@ export interface FileUploadProps extends DropzoneOptions {
   onRemoveFile: (file: File) => void;
   renderFileTag?: RenderFileTagFn;
   status?: FileTagStatus;
+  /** Classes for the list of selected files, e.g. to cap its height. */
+  filesClassName?: string;
 }
 
 /**
@@ -72,6 +74,7 @@ export const FileUpload: FC<FileUploadProps> = ({
   onDropAccepted,
   onDropRejected,
   status,
+  filesClassName,
   ...dropOptions
 }) => {
   const [fileErrorText, setFileErrorText] = useState<string>();
@@ -153,7 +156,7 @@ export const FileUpload: FC<FileUploadProps> = ({
       >
         <input {...getInputProps()} aria-label={label} data-testid="dropzone" />
         {files ? (
-          <Stack gap="density-xs">
+          <Stack gap="density-xs" className={filesClassName}>
             {files.map((file) => renderFileTag(file, disabled, createFileRemoveHandler(file)))}
           </Stack>
         ) : (

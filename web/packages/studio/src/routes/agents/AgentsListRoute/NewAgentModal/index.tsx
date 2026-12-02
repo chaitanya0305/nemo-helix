@@ -5,7 +5,6 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
@@ -47,16 +46,13 @@ import { CodingAgentPromptEditor } from '@studio/components/CodingAgentPromptEdi
 import { DeployOnCreateFields } from '@studio/components/DeployOnCreateFields';
 import { TraceFileImportPanel } from '@studio/components/ImportTracesModal/TraceFileImportPanel';
 import { TraceImportSkillPrompt } from '@studio/components/ImportTracesModal/TraceImportSkillPrompt';
-import {
-  IMPORTING_LABEL,
-  type TraceFileImportOutcome,
-  useTraceFileImport,
-} from '@studio/components/ImportTracesModal/useTraceFileImport';
+import { useTraceFileImport } from '@studio/components/ImportTracesModal/useTraceFileImport';
 import { DEFAULT_MODEL, PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
 import { agentIntegrationPrompt } from '@studio/routes/agents/AgentDetailRoute/overview/codingAgentPrompts';
 import {
   AGENT_CONFIG_FILENAME,
+  agentNameSchema,
   isNewAgentTab,
   UPLOAD_AGENT_FORM_DEFAULTS,
   uploadAgentFormSchema,
@@ -68,6 +64,10 @@ import {
   githubTokenSecretDefaults,
   parseGitHubSource,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
+import {
+  ImportTarget,
+  TracedAgentTarget,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/TracedAgentTarget';
 import type {
   NewAgentModalProps,
   NewAgentTab,
@@ -75,6 +75,7 @@ import type {
   UploadAgentEntry,
   UploadAgentFormData,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
+import { useRegisteredAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useRegisteredAgentNames';
 import { useTraceAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useTraceAgentNames';
 import {
   agentNameFromConfig,
@@ -99,12 +100,15 @@ import {
   type DragEventHandler,
   type FC,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { Controller, type SubmitHandler, useForm, useWatch } from 'react-hook-form';
+
+const NO_AGENT_NAMES: readonly string[] = [];
 
 export const NewAgentModal: FC<NewAgentModalProps> = ({
   open,
@@ -192,28 +196,57 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   });
 
   const traceImport = useTraceFileImport({ open, workspace });
-  const [importedAgents, setImportedAgents] = useState<string[]>([]);
-  const [lastImport, setLastImport] = useState<TraceFileImportOutcome | null>(null);
-  const tracedAgents = useTraceAgentNames(workspace, open && onTracesTab, importedAgents);
-  const importedUnregistered = tracedAgents.names.filter((name) => importedAgents.includes(name));
-  const importedRegistered = tracedAgents.registeredNames.filter((name) =>
-    importedAgents.includes(name)
+  const tracedAgents = useTraceAgentNames(workspace, open && onTracesTab);
+  const hasTracedAgents = tracedAgents.names.length > 0;
+  const hasTraceFiles = traceImport.files.length > 0;
+  const existingNamedAgents = useRegisteredAgentNames(
+    workspace,
+    traceImport.namedAgents,
+    open && onTracesTab
   );
-  const onlyImportedAgent = importedUnregistered.length === 1 ? importedUnregistered[0] : undefined;
-  const chosenTracedAgent = tracedAgent || onlyImportedAgent || '';
-  const importNamedNoAgent =
-    traceImport.results !== null &&
-    lastImport !== null &&
-    lastImport.succeeded > 0 &&
-    lastImport.agentsListed &&
-    lastImport.agents.length === 0;
+  const newNamedAgents = traceImport.namedAgents.filter(
+    (name) => !existingNamedAgents.includes(name)
+  );
+  const [importTarget, setImportTarget] = useState<ImportTarget>(ImportTarget.Existing);
+  const [newTracedName, setNewTracedName] = useState('');
+  const trimmedNewTracedName = newTracedName.trim();
+  const deferredNewTracedName = useDeferredValue(trimmedNewTracedName);
+  /** Every record is attributed to the typed name: a new agent instead of an existing one, or files that name none. */
+  const needsTracedName =
+    hasTraceFiles &&
+    (traceImport.namedAgents.length === 0 ||
+      (existingNamedAgents.length > 0 && importTarget === ImportTarget.New));
+  const newTracedNameTaken =
+    useRegisteredAgentNames(
+      workspace,
+      needsTracedName && deferredNewTracedName ? [deferredNewTracedName] : NO_AGENT_NAMES,
+      open && onTracesTab
+    ).length > 0;
+  const newTracedNameError = !needsTracedName
+    ? undefined
+    : newTracedNameTaken
+      ? `An agent named "${deferredNewTracedName}" already exists.`
+      : trimmedNewTracedName
+        ? agentNameSchema.safeParse(trimmedNewTracedName).error?.issues[0]?.message
+        : undefined;
+  const firstExistingNamedAgent = existingNamedAgents[0];
+  useEffect(() => {
+    setNewTracedName(firstExistingNamedAgent ?? '');
+  }, [firstExistingNamedAgent]);
+  const tracedAgentsToRegister = needsTracedName ? [trimmedNewTracedName] : newNamedAgents;
+  const tracesReady =
+    traceImport.canImport &&
+    (!needsTracedName ||
+      (!!trimmedNewTracedName &&
+        !newTracedNameError &&
+        trimmedNewTracedName === deferredNewTracedName));
 
   const {
     mutateAsync: createTracedAgent,
     error: tracedCreateError,
     isPending: isCreatingTraced,
     reset: resetTracedMutation,
-  } = useAgentsRegisterAgent({ mutation: { onSuccess: onAgentCreated } });
+  } = useAgentsRegisterAgent();
 
   // useWatch re-renders this modal on every keystroke; the summary depends only on entries.
   const entriesSummary = useMemo(() => {
@@ -264,8 +297,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setRepoBlurred(false);
     setTracedAgent('');
     traceImport.reset();
-    setImportedAgents([]);
-    setLastImport(null);
+    setImportTarget(ImportTarget.Existing);
+    setNewTracedName('');
     setUploadNeedsModel(false);
     setModelRequiredForRepo(null);
     onClose();
@@ -423,33 +456,58 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   // An agent seen only in telemetry has no config to register, and the platform defaults an
   // empty one to nat-workflow-v1. It exists so its traces, evaluations and insights attach to a
   // real agent; deploying or chatting with it still needs a config.
-  const createFromTraces = async () => {
-    if (!chosenTracedAgent) return;
+  const registerTracedAgents = async (names: readonly string[]) => {
     deployAfterCreate.current = null;
-    await createTracedAgent({
-      workspace,
-      data: {
-        name: chosenTracedAgent,
-        config: {},
-        labels: agentSourceLabels(AgentSource.Traces),
-      },
-    }).catch(() => {
+    const registered: Agent[] = [];
+    try {
+      for (const name of names) {
+        registered.push(
+          await createTracedAgent({
+            workspace,
+            data: { name, config: {}, labels: agentSourceLabels(AgentSource.Traces) },
+          })
+        );
+      }
+    } catch {
       // Rendered in the error banner.
-    });
-  };
-
-  const importTraceFiles = async () => {
-    resetTracedMutation();
-    const outcome = await traceImport.runImport();
-    if (!outcome) {
+    }
+    const [first, ...others] = registered;
+    if (!first) {
       return;
     }
-    setLastImport(outcome);
-    if (outcome.agents.length > 0) {
-      setImportedAgents((current) => [...new Set([...current, ...outcome.agents])]);
+    if (others.length > 0) {
+      toast.success(`Also registered ${others.map(({ name }) => `"${name}"`).join(', ')}.`);
     }
-    if (outcome.failed === 0) {
-      traceImport.clearFiles();
+    await onAgentCreated(first);
+  };
+
+  const registerFromTraceFiles = async () => {
+    const toRegister = tracedAgentsToRegister;
+    const outcome = await traceImport.runImport(
+      needsTracedName ? { agent: trimmedNewTracedName } : undefined
+    );
+    if (!outcome || outcome.succeeded === 0) {
+      return;
+    }
+    if (toRegister.length > 0) {
+      await registerTracedAgents(toRegister);
+      return;
+    }
+    const [existing] = existingNamedAgents;
+    if (existing) {
+      await deployOnCreate.openCreatedAgent(workspace, existing, null);
+    }
+    resetAndClose();
+  };
+
+  const registerFromTraces = async () => {
+    resetTracedMutation();
+    if (hasTraceFiles) {
+      await registerFromTraceFiles();
+      return;
+    }
+    if (tracedAgent) {
+      await registerTracedAgents([tracedAgent]);
     }
   };
 
@@ -521,24 +579,32 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         onClose={resetAndClose}
         className="w-[800px] max-w-[90vw]"
         title="Register an agent with NeMo Helix"
-        submitButtonText={replaceOrphan ? 'Replace and register' : 'Register'}
+        submitButtonText={
+          replaceOrphan
+            ? 'Replace and register'
+            : onTracesTab && hasTraceFiles && tracedAgentsToRegister.length === 0
+              ? 'Import traces'
+              : 'Register'
+        }
         onSubmit={(event) => {
           // The traced-agent choice is not part of the upload form, so it submits on its own
           // rather than through a resolver that would reject the empty name field.
           if (onTracesTab) {
             event.preventDefault();
-            void createFromTraces();
+            void registerFromTraces();
             return;
           }
           handleSubmit(onSubmit)(event);
         }}
         disabled={busy || traceImport.isImporting}
-        loading={busy}
+        loading={busy || traceImport.isImporting}
         submitDisabled={
           onGitHubTab
             ? !repoSource || awaitingDeployModes || awaitingModel
             : onTracesTab
-              ? !chosenTracedAgent
+              ? hasTraceFiles
+                ? !tracesReady
+                : !tracedAgent
               : entries.length === 0 || awaitingDeployModes || awaitingModel
         }
         slotFooterRight={
@@ -684,72 +750,65 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             <Stack gap="density-2xl">
               <TraceFileImportPanel
                 traceImport={traceImport}
-                slotAction={
-                  <LoadingButton
-                    kind="secondary"
-                    onClick={() => void importTraceFiles()}
-                    disabled={!traceImport.canImport || busy}
-                    loading={traceImport.isImporting}
-                  >
-                    {traceImport.isImporting ? IMPORTING_LABEL : 'Import files'}
-                  </LoadingButton>
+                description={
+                  <Text kind="body/regular/sm" color="subtle">
+                    Register an agent from its traces. Add exported runs as ATIF trajectories,
+                    OpenTelemetry spans (JSON, JSONL or protobuf) or captured chat completions, and
+                    Register imports them and registers the agent they name.
+                    {hasTracedAgents && !hasTraceFiles
+                      ? ` Or pick an agent that has already sent traces to workspace ${workspace}.`
+                      : null}
+                  </Text>
                 }
               />
+              {hasTraceFiles ? (
+                <TracedAgentTarget
+                  existingAgents={existingNamedAgents}
+                  newAgents={newNamedAgents}
+                  target={importTarget}
+                  onTargetChange={setImportTarget}
+                  newName={newTracedName}
+                  onNewNameChange={setNewTracedName}
+                  newNameError={newTracedNameError}
+                  disabled={traceImport.isImporting || busy}
+                />
+              ) : null}
               <AccordionRoot collapsible>
                 <AccordionItem value="skill" className="border-b-0">
                   <AccordionTrigger chevronPosition="start">
                     Or have a coding agent import them with a skill
                   </AccordionTrigger>
-                  <AccordionContent className="pt-density-md">
-                    <Stack gap="density-md">
-                      <Text kind="body/regular/sm" color="subtle">
-                        Once it&apos;s done, the agent appears in the list below.
-                      </Text>
-                      <TraceImportSkillPrompt workspace={workspace} />
-                    </Stack>
+                  <AccordionContent className="p-0">
+                    <TraceImportSkillPrompt workspace={workspace} headerless />
                   </AccordionContent>
                 </AccordionItem>
               </AccordionRoot>
-              <Flex align="center" gap="density-md">
-                <Divider className="flex-1" />
-                <Text kind="label/semibold/sm" className="text-secondary">
-                  OR
-                </Text>
-                <Divider className="flex-1" />
-              </Flex>
-              {!tracedAgents.isLoading && tracedAgents.names.length === 0 ? (
-                <Text kind="body/regular/sm" color="subtle" data-testid="no-traced-agents">
-                  No unregistered agents found in ingested traces yet. Import traces whose records
-                  carry an agent.name to register one.
-                </Text>
-              ) : (
-                <Stack gap="density-sm">
-                  <Label>Choose an unregistered agent from ingested traces</Label>
-                  <Select
-                    aria-label="Agent from imported traces"
-                    value={chosenTracedAgent}
-                    onValueChange={(value) => {
-                      resetTracedMutation();
-                      setTracedAgent(value);
-                    }}
-                    disabled={isCreatingTraced || tracedAgents.isLoading || traceImport.isImporting}
-                    placeholder={tracedAgents.isLoading ? 'Loading...' : 'Select an agent'}
-                    items={tracedAgents.names.map((name) => ({ value: name, children: name }))}
-                  />
-                </Stack>
-              )}
-              {importNamedNoAgent ? (
-                <Text kind="body/regular/sm" color="subtle" data-testid="imported-without-agent">
-                  The imported records name no agent, so there is no new agent to register from
-                  them. Name one in the files (agent.name in ATIF, gen_ai.agent.name on spans) and
-                  import them again.
-                </Text>
-              ) : null}
-              {importedRegistered.length > 0 ? (
-                <Text kind="body/regular/sm" color="subtle">
-                  Already registered, so not offered: {importedRegistered.join(', ')}. The imported
-                  traces show on {importedRegistered.length === 1 ? 'that agent' : 'those agents'}.
-                </Text>
+              {hasTracedAgents && !hasTraceFiles ? (
+                <>
+                  <Flex align="center" gap="density-md">
+                    <Divider className="flex-1" />
+                    <Text kind="label/semibold/sm" className="text-secondary">
+                      OR
+                    </Text>
+                    <Divider className="flex-1" />
+                  </Flex>
+                  <Stack gap="density-sm">
+                    <Label>Choose an unregistered agent from ingested traces</Label>
+                    <Select
+                      aria-label="Agent from imported traces"
+                      value={tracedAgent}
+                      onValueChange={(value) => {
+                        resetTracedMutation();
+                        setTracedAgent(value);
+                      }}
+                      disabled={
+                        isCreatingTraced || tracedAgents.isLoading || traceImport.isImporting
+                      }
+                      placeholder={tracedAgents.isLoading ? 'Loading...' : 'Select an agent'}
+                      items={tracedAgents.names.map((name) => ({ value: name, children: name }))}
+                    />
+                  </Stack>
+                </>
               ) : null}
             </Stack>
           </TabsContent>
