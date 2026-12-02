@@ -25,7 +25,6 @@ import {
   Divider,
   Flex,
   FormField,
-  Label,
   Select,
   Stack,
   TabsContent,
@@ -793,10 +792,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                     </Text>
                     <Divider className="flex-1" />
                   </Flex>
-                  <Stack gap="density-sm">
-                    <Label>Choose an unregistered agent from ingested traces</Label>
+                  <FormField slotLabel="Choose an unregistered agent from ingested traces">
                     <Select
-                      aria-label="Agent from imported traces"
                       value={tracedAgent}
                       onValueChange={(value) => {
                         resetTracedMutation();
@@ -808,7 +805,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                       placeholder={tracedAgents.isLoading ? 'Loading...' : 'Select an agent'}
                       items={tracedAgents.names.map((name) => ({ value: name, children: name }))}
                     />
-                  </Stack>
+                  </FormField>
                 </>
               ) : null}
             </Stack>

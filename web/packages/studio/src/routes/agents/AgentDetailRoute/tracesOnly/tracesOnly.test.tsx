@@ -49,6 +49,7 @@ describe('traces-only agent detail', () => {
 
     await user.click(await screen.findByRole('tab', { name: 'Chat' }));
     expect(await screen.findByText(tabReasons.chat)).toBeInTheDocument();
+    expect(screen.queryByText('No deployments')).not.toBeInTheDocument();
     expect(screen.getByText(TRACES_ONLY_COPY.emptyStateTitle)).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: /Task prompt/i })).not.toBeInTheDocument();
 

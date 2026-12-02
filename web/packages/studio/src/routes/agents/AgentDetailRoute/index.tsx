@@ -278,13 +278,15 @@ export const AgentDetailRoute: FC = () => {
         title={displayName}
         slotBadges={
           <>
-            <HeaderDeploymentSelect
-              deployments={agentDeployments}
-              selected={selectedDeployment}
-              canCreate={!!agentName && !isDeploying && !isAgentPending}
-              onSelect={setSelectedDeploymentName}
-              onCreate={onDeploy}
-            />
+            {isTracesOnly ? null : (
+              <HeaderDeploymentSelect
+                deployments={agentDeployments}
+                selected={selectedDeployment}
+                canCreate={!!agentName && !isDeploying && !isAgentPending}
+                onSelect={setSelectedDeploymentName}
+                onCreate={onDeploy}
+              />
+            )}
             {agent?.id ? (
               <button
                 type="button"

@@ -1049,7 +1049,7 @@ describe('NewAgentModal imported traces tab', () => {
     const dialog = await screen.findByRole('dialog');
     await openTracesTab(dialog, user);
 
-    await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+    await user.click(await within(dialog).findByRole('combobox', { name: /ingested traces/i }));
     // Deduped, and a trace with no agent contributes nothing.
     expect(await screen.findByRole('option', { name: 'billing-agent' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'research-agent' })).toBeInTheDocument();
@@ -1065,7 +1065,7 @@ describe('NewAgentModal imported traces tab', () => {
     const dialog = await screen.findByRole('dialog');
     await openTracesTab(dialog, user);
 
-    await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+    await user.click(await within(dialog).findByRole('combobox', { name: /ingested traces/i }));
     expect(await screen.findByRole('option', { name: 'billing-agent' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'research-agent' })).not.toBeInTheDocument();
   });
@@ -1095,7 +1095,7 @@ describe('NewAgentModal imported traces tab', () => {
 
     expect(await within(dialog).findByLabelText('Trace files')).toBeInTheDocument();
     expect(
-      within(dialog).queryByRole('combobox', { name: /imported traces/i })
+      within(dialog).queryByRole('combobox', { name: /ingested traces/i })
     ).not.toBeInTheDocument();
     expect(within(dialog).queryByText('OR')).not.toBeInTheDocument();
     expect(within(dialog).queryByText(/Or pick an agent/)).not.toBeInTheDocument();
@@ -1187,7 +1187,7 @@ describe('NewAgentModal imported traces tab', () => {
         within(dialog).queryByRole('button', { name: 'Import files' })
       ).not.toBeInTheDocument();
       expect(
-        within(dialog).queryByRole('combobox', { name: /imported traces/i })
+        within(dialog).queryByRole('combobox', { name: /ingested traces/i })
       ).not.toBeInTheDocument();
       await clickWhenEnabled(dialog, user, 'Register');
 
@@ -1393,7 +1393,7 @@ describe('NewAgentModal imported traces tab', () => {
     const dialog = await screen.findByRole('dialog');
     await openTracesTab(dialog, user);
 
-    await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+    await user.click(await within(dialog).findByRole('combobox', { name: /ingested traces/i }));
     // Offering it would hand the user a create that collides if it is in fact registered.
     expect(await screen.findByRole('option', { name: 'billing-agent' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'research-agent' })).not.toBeInTheDocument();
@@ -1409,12 +1409,12 @@ describe('NewAgentModal imported traces tab', () => {
     const dialog = await screen.findByRole('dialog');
     await openTracesTab(dialog, user);
 
-    await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+    await user.click(await within(dialog).findByRole('combobox', { name: /ingested traces/i }));
     await user.click(await screen.findByRole('option', { name: 'billing-agent' }));
     await submit(dialog, user);
     expect(await within(dialog).findByText(/nope|failed/i)).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole('combobox', { name: /imported traces/i }));
+    await user.click(within(dialog).getByRole('combobox', { name: /ingested traces/i }));
     await user.click(await screen.findByRole('option', { name: 'research-agent' }));
 
     await waitFor(() => expect(within(dialog).queryByText(/nope|failed/i)).not.toBeInTheDocument());
@@ -1431,7 +1431,7 @@ describe('NewAgentModal imported traces tab', () => {
 
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
 
-    await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+    await user.click(await within(dialog).findByRole('combobox', { name: /ingested traces/i }));
     await user.click(await screen.findByRole('option', { name: 'billing-agent' }));
     await user.click(within(dialog).getByRole('button', { name: 'Register' }));
 
@@ -1448,7 +1448,7 @@ describe('NewAgentModal imported traces tab', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await openTracesTab(dialog, user);
-    await user.click(await within(dialog).findByRole('combobox', { name: /imported traces/i }));
+    await user.click(await within(dialog).findByRole('combobox', { name: /ingested traces/i }));
     await user.click(await screen.findByRole('option', { name: 'billing-agent' }));
     await user.click(within(dialog).getByRole('button', { name: 'Register' }));
 
