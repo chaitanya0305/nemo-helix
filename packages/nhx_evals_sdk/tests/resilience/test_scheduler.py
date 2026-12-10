@@ -541,6 +541,34 @@ async def test_capacity_eviction_skips_endpoints_with_active_operations():
 
 
 @pytest.mark.asyncio
+async def test_capacity_bound_holds_again_once_active_operations_end():
+    # While all three endpoints are busy, none can be evicted, so the state grows past its bound of 1.
+    # Once their work ends, the bound must hold again without waiting for another lookup.
+    clock = _ManualClock()
+    scheduler = ResilienceScheduler(ResilienceConfig(endpoint_state_max_entries=1), clock=clock)
+    release = asyncio.Event()
+
+    async def blocked() -> str:
+        await release.wait()
+        return "ok"
+
+    tasks = []
+    for endpoint in ("a", "b", "c"):
+        tasks.append(
+            asyncio.create_task(scheduler.run_with_resilience(endpoint, blocked, max_attempts=1, deadline_at=None))
+        )
+        await asyncio.sleep(0.01)
+        clock.now += 1.0
+    assert len(scheduler._controllers) == 3  # noqa: SLF001
+
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert len(scheduler._controllers) == 1  # noqa: SLF001
+
+
+@pytest.mark.asyncio
 async def test_idle_endpoint_state_is_still_evicted_after_the_ttl():
     clock = _ManualClock()
     scheduler = ResilienceScheduler(ResilienceConfig(endpoint_state_ttl_seconds=300.0), clock=clock)

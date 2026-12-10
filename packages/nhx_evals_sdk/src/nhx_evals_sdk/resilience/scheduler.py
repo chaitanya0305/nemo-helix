@@ -298,7 +298,12 @@ class ResilienceScheduler:
         async with self._lock:
             controller.state.active_operations = max(0, controller.state.active_operations - 1)
             # The idle TTL counts from when the endpoint last had work, not from when that work began.
-            controller.state.last_seen = self.now()
+            now = self.now()
+            controller.state.last_seen = now
+            # Lookups skip busy endpoints when they evict, so the state can sit above its capacity bound
+            # while work is running. Evict again now that this endpoint may be idle, so the bound holds
+            # once work ends rather than only at the next lookup.
+            self._evict_stale_endpoints(now)
 
     def _evict_stale_endpoints(self, now: float) -> None:
         """Evict idle endpoint state by TTL first, then by least-recently-seen capacity pressure.
